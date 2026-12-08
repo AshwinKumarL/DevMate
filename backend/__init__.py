@@ -1,1 +1,0 @@
-"""DevMate Python backend package."""
