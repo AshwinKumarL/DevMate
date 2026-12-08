@@ -15,15 +15,20 @@ app.on("web-contents-created", (_, contents) => {
       try {
         const report = await contents.executeJavaScript(`(async () => {
           const delay = () => new Promise(resolve => setTimeout(resolve, 50));
+          const dashboard = [...document.querySelectorAll("button")].find(button =>
+            button.textContent.trim().toUpperCase() === "DASHBOARD");
+          if (!dashboard) throw Error("Dashboard navigation was not available");
+          dashboard.click();
+          await delay();
           const input = document.querySelector("form input");
+          if (!input) throw Error("Dashboard message composer was not available");
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Python version");
           input.dispatchEvent(new Event("input", {bubbles:true}));
           await delay();
           document.querySelector("form").requestSubmit();
           for (let i=0; i<140; i++) {
             const reply = document.querySelector("main")?.innerText.match(/Verified Python [0-9.]+/);
-            if (reply && document.body.innerText.includes("task_completed") &&
-                document.body.innerText.includes("Status: completed")) return reply[0] + " (task_completed)";
+            if (reply && document.body.innerText.includes("COMPLETED · VERIFIED")) return reply[0] + " (completed and verified)";
             await delay();
           }
           throw Error("Chat verification timed out: " + document.body.innerText);
