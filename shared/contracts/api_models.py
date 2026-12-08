@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 
 class TaskStatus(str, Enum):
@@ -66,6 +66,20 @@ class AgentConfirmResponse(BaseModel):
     approved: bool
     status: TaskStatus
     message: str
+
+
+class LocalMessage(AgentMessageRequest):
+    """Proposed v1 validation profile for the authenticated local runtime."""
+    model_config = ConfigDict(extra="forbid")
+    request_id: str = Field(min_length=1, max_length=128)
+    message: str = Field(min_length=1, max_length=4096)
+    conversation_id: str | None = Field(default=None, max_length=128)
+
+
+class LocalDecision(AgentConfirmRequest):
+    """Only an explicit JSON boolean is accepted at the live approval boundary."""
+    model_config = ConfigDict(extra="forbid")
+    approved: StrictBool
 
 
 class AgentCancelRequest(BaseModel):

@@ -1,0 +1,51 @@
+// Development entry point: reuse Ashwin's compiled main, preload and renderer.
+const { app, session } = require("electron");
+const origin = "http://127.0.0.1:8000";
+const entry = origin + "/ui/";
+const token = process.env.DEVMATE_SESSION_TOKEN;
+delete process.env.DEVMATE_SESSION_TOKEN;
+if (!token || process.env.VITE_DEV_SERVER_URL !== entry) throw Error("Use backend.desktop_session");
+
+app.on("web-contents-created", (_, contents) => {
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.on("will-navigate", (event) => event.preventDefault());
+  contents.on("will-attach-webview", (event) => event.preventDefault());
+  if (process.env.DEVMATE_SMOKE) {
+    contents.once("did-finish-load", async () => {
+      try {
+        const report = await contents.executeJavaScript(`(async () => {
+          const delay = () => new Promise(resolve => setTimeout(resolve, 50));
+          const input = document.querySelector("form input");
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "Python version");
+          input.dispatchEvent(new Event("input", {bubbles:true}));
+          await delay();
+          document.querySelector("form").requestSubmit();
+          for (let i=0; i<140; i++) {
+            const reply = document.querySelector("main")?.innerText.match(/Verified Python [0-9.]+/);
+            if (reply && document.body.innerText.includes("task_completed") &&
+                document.body.innerText.includes("Status: completed")) return reply[0] + " (task_completed)";
+            await delay();
+          }
+          throw Error("Chat verification timed out: " + document.body.innerText);
+        })()`);
+        require("node:fs").writeFileSync(process.env.DEVMATE_SMOKE, report, { flag: "wx" });
+        app.exit(0);
+      } catch (error) {
+        console.error(error.message);
+        app.exit(1);
+      }
+    });
+  }
+});
+
+app.whenReady().then(() => {
+  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+    const url = new URL(details.url);
+    const api = (url.origin === origin || url.origin === "ws://127.0.0.1:8000") && url.pathname.startsWith("/api/");
+    if (api && details.webContents?.getURL() === entry) {
+      details.requestHeaders.Authorization = "Bearer " + token;
+    }
+    callback({ requestHeaders: details.requestHeaders });
+  });
+});
+require("../desktop/dist-electron/main.js");
