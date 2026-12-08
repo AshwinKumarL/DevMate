@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { TerminalButton, TerminalPanel } from "./terminal/TerminalPrimitives";
 
 /**
  * Local typed pet profile placeholder for M02 UI.
@@ -46,83 +47,54 @@ export function PetSettingsDrawer({
   }
 
   return (
-    <div
-      role="dialog"
-      aria-label="Pet Identity Settings"
-      className="mb-4 rounded-lg border border-slate-700 bg-slate-900 p-4"
-    >
-      <div className="flex items-center justify-between mb-3">
-        <h2 className="text-sm font-semibold text-slate-100">Pet Presentation &amp; Settings</h2>
-        <button
-          type="button"
-          onClick={onClose}
-          className="text-xs text-slate-400 hover:text-slate-200"
-        >
-          Close
-        </button>
-      </div>
-
-      <p className="text-xs text-slate-400 mb-3">
+    <TerminalPanel className="pet-settings" title="Pet identity / local preview">
+      <div role="dialog" aria-label="Pet Identity Settings">
+      <p className="pet-detail">
         Local preview settings only. Persistence and portable sync will connect to BAL&apos;s M07 profile API.
       </p>
 
-      <form onSubmit={handleSubmit} className="space-y-3">
-        <div>
-          <label htmlFor="pet-name" className="block text-xs text-slate-300 mb-1">
+      <form onSubmit={handleSubmit} className="pet-settings">
+        <label htmlFor="pet-name" className="terminal-field">
             Pet Name
-          </label>
           <input
             id="pet-name"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
           />
-        </div>
 
-        <div>
-          <label htmlFor="pet-personality" className="block text-xs text-slate-300 mb-1">
+        </label>
+        <label htmlFor="pet-personality" className="terminal-field">
             Personality
-          </label>
           <input
             id="pet-personality"
             value={personality}
             onChange={(e) => setPersonality(e.target.value)}
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
           />
-        </div>
 
-        <div>
-          <label htmlFor="pet-tone" className="block text-xs text-slate-300 mb-1">
+        </label>
+        <label htmlFor="pet-tone" className="terminal-field">
             Response Tone
-          </label>
           <select
             id="pet-tone"
             value={tone}
             onChange={(e) => setTone(e.target.value as LocalPetProfile["tone"])}
-            className="w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
           >
             <option value="concise">Concise</option>
             <option value="friendly">Friendly</option>
             <option value="technical">Technical</option>
           </select>
-        </div>
+        </label>
 
-        <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs"
-          >
+        <div className="pet-settings-actions">
+          <TerminalButton type="button" variant="secondary" onClick={onClose}>
             Cancel
-          </button>
-          <button
-            type="submit"
-            className="px-3 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-xs font-medium"
-          >
+          </TerminalButton>
+          <TerminalButton type="submit">
             Save Preview
-          </button>
+          </TerminalButton>
         </div>
       </form>
-    </div>
+      </div>
+    </TerminalPanel>
   );
 }

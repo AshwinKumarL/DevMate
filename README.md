@@ -29,13 +29,15 @@ All authoritative specification PDFs and working reference docs are maintained i
    ```
 4. **Windows Packaging (`electron-builder`)**:
    ```powershell
+   .\.venv\Scripts\python.exe -m pip install "pyinstaller>=6,<7"
+   .\scripts\build-packaged-backend.ps1
    cd desktop
    # First time on npm 11+, approve Electron/esbuild install scripts if prompted:
    # npm install-scripts approve electron esbuild electron-winstaller
    npm run package:smoke   # unpacked directory build
    npm run dist            # NSIS & portable Windows installer
    ```
-   - **Production Backend Sidecar**: In packaged builds (`app.isPackaged`), Electron probes `http://127.0.0.1:8000/api/health` and, if not already running, looks for a bundled PyInstaller executable at `resources/backend/devmate-backend.exe`. Until BAL's M03/M04 backend is frozen as a sidecar, start the local backend separately or the packaged UI will launch cleanly in offline-ready mode with an unreachable-API banner.
+   - The packaged application starts its bundled local backend with a fresh session credential. Port 8000 must be free. Close any development instance before launching it. Closing the packaged application stops its managed backend.
 
 ## BAL local runtime and P1 development demo
 
@@ -54,4 +56,4 @@ npm.cmd --prefix desktop run build
 
 Enter **Python version** for the verified read-only workflow, or **confirm Python version** to exercise the approval UI. For a repeatable demonstration, add `--smoke` to the last command. It sends the request through the actual Electron form and checks the displayed reply, terminal status and WebSocket event before exiting. Close the desktop window to stop the paired runtime. Port 8000 must be free. The mock and real runtimes use the same port in separate sessions.
 
-The development launcher serves the built renderer locally and supplies a fresh API credential from Electron main. The packaged sidecar remains a separate integration task. Runtime history holds the last 128 requests in memory. Events and audit output are session-local. See the [versioned contract proposal](docs/M01-runtime-v1.md) for the interface under joint review.
+The development launcher serves the built renderer locally and supplies a fresh API credential from Electron main. Electron Builder is configured to bundle a PyInstaller local-agent sidecar under `resources/backend/`; Electron starts it with a per-launch credential and stops the child on quit. The M01 v2 desktop client uses ticketed WebSockets and task snapshots for recovery. Runtime history holds the last 128 requests in memory; events and audit output are session-local. See the [M01 v2 contract](docs/M01-runtime-v2.md) for the current interface.

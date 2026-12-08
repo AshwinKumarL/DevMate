@@ -22,6 +22,9 @@ node_modules/
 desktop/dist/
 desktop/dist-electron/
 desktop/release/
+backend/packaged-dist/
+backend/packaged-build/
+backend/packaged-spec/
 npm-debug.log*
 
 # OS / IDE

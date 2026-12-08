@@ -42,7 +42,8 @@ app.whenReady().then(() => {
   session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
     const url = new URL(details.url);
     const api = (url.origin === origin || url.origin === "ws://127.0.0.1:8000") && url.pathname.startsWith("/api/");
-    if (api && details.webContents?.getURL() === entry) {
+    const ticketedV2Socket = details.resourceType === "webSocket" && url.pathname === "/api/v2/agent/events";
+    if (api && !ticketedV2Socket && details.webContents?.getURL() === entry) {
       details.requestHeaders.Authorization = "Bearer " + token;
     }
     callback({ requestHeaders: details.requestHeaders });
