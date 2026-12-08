@@ -63,6 +63,13 @@ export const apiClient = {
         // Ignore malformed event payloads
       }
     };
-    return () => socket.close();
+    socket.onerror = () => {
+      // Backend may be offline; health() banner handles offline state.
+    };
+    return () => {
+      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+        socket.close();
+      }
+    };
   },
 };

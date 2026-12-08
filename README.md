@@ -22,8 +22,17 @@ All authoritative specification PDFs and working reference docs are maintained i
    ```powershell
    .\scripts\dev-desktop.ps1
    ```
-3. **Run Tests**:
+3. **Run Tests & Build**:
    ```powershell
    .\.venv\Scripts\python.exe -m pytest
-   cd desktop; npm run typecheck; npm test
+   cd desktop; npm run typecheck; npm test; npm run build
    ```
+4. **Windows Packaging (`electron-builder`)**:
+   ```powershell
+   cd desktop
+   # First time on npm 11+, approve Electron/esbuild install scripts if prompted:
+   # npm install-scripts approve electron esbuild electron-winstaller
+   npm run package:smoke   # unpacked directory build
+   npm run dist            # NSIS & portable Windows installer
+   ```
+   - **Production Backend Sidecar**: In packaged builds (`app.isPackaged`), Electron probes `http://127.0.0.1:8000/api/health` and, if not already running, looks for a bundled PyInstaller executable at `resources/backend/devmate-backend.exe`. Until BAL's M03/M04 backend is frozen as a sidecar, start the local backend separately or the packaged UI will launch cleanly in offline-ready mode with an unreachable-API banner.
