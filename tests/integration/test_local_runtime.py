@@ -47,6 +47,7 @@ def test_authentication_and_verified_contract():
                 event = AgentEvent.model_validate(ws.receive_json())
                 assert (event.event_type, event.task_id) == (kind, reply.task_id)
             assert event.payload["observed_version"] == platform.python_version()
+            ws.close()
             assert client.post("/api/agent/message", json=EXAMPLE).json()["task_id"] == reply.task_id
             assert submit(client, "different", EXAMPLE["request_id"]).status_code == 409
 

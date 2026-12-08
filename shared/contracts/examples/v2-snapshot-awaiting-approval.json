@@ -1,0 +1,17 @@
+{
+  "schema_version": "2.0",
+  "runtime_session_id": "session-example",
+  "request_id": "req-v2-2",
+  "task_id": "task-v2-2",
+  "conversation_id": "devmate",
+  "status": "awaiting_approval",
+  "revision": 3,
+  "current_step": "Waiting for approval",
+  "reply": null,
+  "error_code": null,
+  "approval": {
+    "approval_id": "approval-example",
+    "approval_summary": "Allow runtime.python_version?",
+    "expires_at": "2026-12-08T14:00:00Z"
+  }
+}

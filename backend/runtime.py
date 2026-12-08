@@ -80,6 +80,16 @@ class Runtime:
         self.history: OrderedDict[str, Task] = OrderedDict()
         self.current: Task | None = None
         self.listeners: set[asyncio.Queue] = set()
+        self._v2_reservation: str | None = None
+
+    def reserve_v2(self, owner: str):
+        if self._v2_reservation or (self.current and self.current.status not in TERMINAL):
+            raise HTTPException(409, "task_active")
+        self._v2_reservation = owner
+
+    def release_v2(self, owner: str):
+        if self._v2_reservation == owner:
+            self._v2_reservation = None
 
     def event(self, task, kind, **payload):
         event = AgentEvent(event_type=kind, task_id=task.id, message=task.reply, payload=payload)
@@ -101,7 +111,7 @@ class Runtime:
         if task and task.approval and monotonic() >= task.expires:
             self.fail(task, "approval_expired")
 
-    async def submit(self, request):
+    async def submit(self, request, *, reservation_owner: str | None = None):
         self.expire()
         prior = self.history.get(request.request_id)
         if prior:
@@ -110,9 +120,15 @@ class Runtime:
             if prior.worker and not prior.worker.done():
                 await asyncio.shield(prior.worker)
             return prior.response()
+        if self._v2_reservation and self._v2_reservation != reservation_owner:
+            raise HTTPException(409, "task_active")
+        if reservation_owner and self._v2_reservation != reservation_owner:
+            raise HTTPException(409, "task_unavailable")
         if self.current and self.current.status not in TERMINAL:
             raise HTTPException(409, "task_active")
         task = self.current = Task(request)
+        if reservation_owner:
+            self.release_v2(reservation_owner)
         self.history[request.request_id] = task
         if len(self.history) > 128:
             self.history.popitem(last=False)
