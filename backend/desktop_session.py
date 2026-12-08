@@ -47,7 +47,7 @@ async def launch(smoke: bool):
                 process.terminate()
             code = await closed
             if smoke and code == 0:
-                expected = f"Verified Python {platform.python_version()} (task_completed)"
+                expected = f"Verified Python {platform.python_version()} (completed and verified)"
                 rendered = receipt.read_text(encoding="utf-8") if receipt.exists() else ""
                 if rendered != expected:
                     raise RuntimeError("Electron did not confirm the expected rendered result")
