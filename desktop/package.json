@@ -9,23 +9,53 @@
     "build": "tsc && vite build && tsc -p tsconfig.node.json",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
     "test": "vitest run",
-    "electron:dev": "electron ."
+    "electron:dev": "concurrently --kill-others --kill-others-on-fail -n vite,electron -c cyan,magenta \"npm run dev\" \"wait-on http-get://localhost:5173 && tsc -p tsconfig.node.json && node scripts/launch-electron.cjs\"",
+    "package:smoke": "npm run build && electron-builder --win --dir",
+    "dist": "npm run build && electron-builder --win"
+  },
+  "build": {
+    "appId": "com.devmate.desktop",
+    "productName": "DevMate",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    }
   },
   "dependencies": {
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.3",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.3",
     "autoprefixer": "^10.4.20",
+    "concurrently": "^10.1.0",
     "electron": "^33.2.0",
+    "electron-builder": "^26.18.0",
     "jsdom": "^25.0.1",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.15",
     "typescript": "^5.6.3",
     "vite": "^5.4.11",
-    "vitest": "^2.1.6"
+    "vitest": "^2.1.6",
+    "wait-on": "^9.5.1"
+  },
+  "allowScripts": {
+    "electron@33.4.11": true,
+    "esbuild@0.21.5": true,
+    "electron-winstaller@5.4.0": true
   }
 }
