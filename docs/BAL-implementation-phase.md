@@ -130,3 +130,21 @@ are not complete and must not be represented as implemented by this document.
   endpoint and intended model were restored locally. Credential correction is pending.
 - Source application restarted with paired backend and connected v2 WebSocket; this
   is development mode. Existing packaged binaries were not rebuilt.
+
+
+## Live provider retest and quota handling
+
+After the complete credential was saved locally, GET /v1/models returned HTTP 200
+and the configured gpt-6-luna model was listed. The authenticated v2 API accepted a
+real conversational request with HTTP 202; hosted inference returned HTTP 429.
+A separate minimal diagnostic confirmed error.type=insufficient_quota. No live model
+reply, follow-up or real model-selected tool execution succeeded; the initial test
+sequence stopped at the first failed request. No automatic retry was introduced.
+
+Added llm_quota_exhausted, separated from temporary llm_rate_limited, with bounded
+error parsing and no raw provider-body exposure. Added three quota-category tests
+that assert a single provider call. Full suite: **51 passed in 10.80s**;
+git diff --check passed. Ashwin's handoff includes the precise quota message.
+The source app was restarted and left connected to its paired local backend.
+Further live inference requires available quota on the configured API account/project.
+M07/M08 remain deferred, and no complete M03/M04 product acceptance is claimed.

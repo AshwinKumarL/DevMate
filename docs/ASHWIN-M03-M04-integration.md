@@ -50,6 +50,11 @@ llm_connection_failed, llm_invalid_response and llm_incomplete_response. Do not 
 or store a provider key in renderer state, localStorage, logs or chat messages.
 No retry is automatic; a new user submission uses a new request ID.
 
+Also handle `llm_quota_exhausted`: "The provider reports insufficient API quota.
+Check the API project's billing and usage limits." Distinguish it from a temporary
+rate limit; repeated automatic retries cannot resolve exhausted quota. Model-list
+access can succeed while paid inference is blocked by quota.
+
 ## Required desktop tests
 
 - Conversation event and snapshot display RESPONSE READY without a verified badge.

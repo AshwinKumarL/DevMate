@@ -72,16 +72,25 @@ class ConversationProvider:
                                   "max_output_tokens": 1600,
                                   "text": {"format": {"type": "json_schema", "name": "devmate_turn",
                                       "schema": schema, "strict": True}}}) as response:
-                        if response.status_code >= 400:
-                            code = {401: "llm_authentication_failed", 403: "llm_access_denied",
-                                    404: "llm_model_or_endpoint_not_found", 429: "llm_rate_limited"}.get(
-                                        response.status_code, "llm_request_failed")
-                            raise ModelFailure(code)
                         raw = bytearray()
                         async for chunk in response.aiter_bytes():
                             raw.extend(chunk)
                             if len(raw) > 131072:
                                 raise ModelFailure("llm_response_too_large")
+                        if response.status_code >= 400:
+                            code = {401: "llm_authentication_failed", 403: "llm_access_denied",
+                                    404: "llm_model_or_endpoint_not_found", 429: "llm_rate_limited"}.get(
+                                        response.status_code, "llm_request_failed")
+                            # Inspect only documented safe categories, never expose the error body.
+                            if response.status_code == 429:
+                                try:
+                                    error = json.loads(raw).get("error", {})
+                                    if error.get("type") == "insufficient_quota" or error.get("code") in {
+                                            "insufficient_quota", "billing_hard_limit_reached"}:
+                                        code = "llm_quota_exhausted"
+                                except (ValueError, AttributeError, TypeError):
+                                    pass
+                            raise ModelFailure(code)
             body = json.loads(raw)
             if not isinstance(body, dict) or not isinstance(body.get("output"), list):
                 raise ModelFailure("llm_invalid_response")

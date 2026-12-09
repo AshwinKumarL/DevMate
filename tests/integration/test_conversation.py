@@ -210,3 +210,24 @@ def test_canonical_result_kind_fixtures():
     for kind in ("conversation", "verified_tool"):
         fixture = Path("shared/contracts/examples/v2-snapshot-" + kind + ".json")
         assert TaskSnapshotV2.model_validate_json(fixture.read_text()).result_kind == kind
+
+
+@pytest.mark.parametrize("error", [
+    {"type": "insufficient_quota", "message": "private account detail"},
+    {"code": "insufficient_quota"},
+    {"code": "billing_hard_limit_reached"},
+])
+def test_quota_exhaustion_is_not_reported_as_temporary_rate_limit(monkeypatch, error):
+    monkeypatch.setenv("DEVMATE_LLM_API_KEY", "test-only")
+    monkeypatch.setenv("DEVMATE_LLM_MODEL", "test-model")
+    calls = []
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(429, json={"error": error})
+    model = ConversationProvider(transport=httpx.MockTransport(handler))
+    async def scenario():
+        task = await submit(RuntimeV2(Runtime(conversation_provider=model)))
+        assert task.error_code == "llm_quota_exhausted"
+        assert task.result_kind is None
+        assert len(calls) == 1
+    asyncio.run(scenario())
