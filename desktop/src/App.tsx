@@ -1,191 +1,760 @@
-import { useEffect, useState } from "react";
-import type { AgentEvent, TaskStatus } from "@shared/contracts/api_types";
-import { apiClient, createRequestId } from "./services/apiClient";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  AgentEvent,
+  HealthResponse,
+  TaskSnapshotV2,
+  TaskStatus,
+} from "@shared/contracts/api_types";
+import { ApiClientError, apiClient, createRequestId, type V2EventStream } from "./services/apiClient";
+import {
+  DEFAULT_PET_PROFILE,
+  PetSettingsDrawer,
+  type LocalPetProfile,
+} from "./components/PetSettingsDrawer";
+import { HomePage } from "./components/HomePage";
+import {
+  TerminalBadge,
+  TerminalButton,
+  TerminalPanel,
+  TerminalPrompt,
+  TerminalStatus,
+  TerminalWindow,
+  type ConnectionTone,
+  type TerminalPage,
+} from "./components/terminal/TerminalPrimitives";
 
 interface ChatEntry {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
+  createdAt: string;
 }
 
+interface PendingApproval {
+  approvalId: string;
+  summary: string;
+  expiresAt: string;
+}
+
+interface PersistedTask {
+  runtimeSessionId: string;
+  taskId: string;
+  requestId: string;
+}
+
+type ApiMode = "v1" | "v2";
+const TASK_STORAGE_KEY = "devmate.activeTask.v2";
+
 export function App() {
+  const [view, setView] = useState<TerminalPage>("home");
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<ChatEntry[]>([]);
   const [status, setStatus] = useState<TaskStatus>("idle");
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
-  const [pendingApproval, setPendingApproval] = useState<{
-    approvalId: string;
-    taskId: string;
-    summary: string;
-  } | null>(null);
+  const [activeRevision, setActiveRevision] = useState(0);
+  const [currentStep, setCurrentStep] = useState<string | null>(null);
+  const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
   const [lastEvent, setLastEvent] = useState<AgentEvent | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [apiConnected, setApiConnected] = useState<boolean | null>(null);
+  const [v2Connection, setV2Connection] = useState<string>("disconnected");
+  const [notification, setNotification] = useState<string | null>(null);
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [apiMode, setApiMode] = useState<ApiMode>("v1");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const [petProfile, setPetProfile] = useState<LocalPetProfile>(DEFAULT_PET_PROFILE);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const streamRef = useRef<V2EventStream | null>(null);
+  const activeTaskRef = useRef<string | null>(null);
+  const activeRevisionRef = useRef(0);
+  const runtimeSessionRef = useRef<string | null>(null);
+  const apiModeRef = useRef<ApiMode>("v1");
 
-  useEffect(() => {
-    const unsubscribe = apiClient.subscribeEvents((event) => {
-      setLastEvent(event);
-    });
-    return unsubscribe;
+  const persistTask = useCallback((task: PersistedTask | null) => {
+    if (!task) {
+      localStorage.removeItem(TASK_STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(TASK_STORAGE_KEY, JSON.stringify(task));
   }, []);
 
-  async function handleSend(e: React.FormEvent) {
-    e.preventDefault();
+  const appendTerminalMessage = useCallback((taskId: string, role: ChatEntry["role"], content: string) => {
+    const id = `${taskId}-${role}-result`;
+    setMessages((previous) => previous.some((message) => message.id === id)
+      ? previous
+      : [...previous, { id, role, content, createdAt: new Date().toISOString() }]);
+  }, []);
+
+  const applySnapshot = useCallback((snapshot: TaskSnapshotV2) => {
+    runtimeSessionRef.current = snapshot.runtime_session_id;
+    activeTaskRef.current = snapshot.task_id;
+    activeRevisionRef.current = snapshot.revision;
+    setActiveTaskId(snapshot.task_id);
+    setActiveRevision(snapshot.revision);
+    setCurrentStep(snapshot.current_step ?? null);
+    setStatus(snapshot.status);
+    setApiConnected(true);
+    setPendingApproval(snapshot.approval ? {
+      approvalId: snapshot.approval.approval_id,
+      summary: snapshot.approval.approval_summary,
+      expiresAt: snapshot.approval.expires_at,
+    } : null);
+    persistTask({
+      runtimeSessionId: snapshot.runtime_session_id,
+      taskId: snapshot.task_id,
+      requestId: snapshot.request_id,
+    });
+    if (snapshot.status === "completed" && snapshot.reply) {
+      appendTerminalMessage(snapshot.task_id, "assistant", snapshot.reply);
+      setNotification("Task completed after verification.");
+    } else if (snapshot.status === "failed" && snapshot.error_code) {
+      appendTerminalMessage(snapshot.task_id, "system", `Task failed: ${snapshot.error_code}`);
+      setErrorMsg(`Task failed: ${snapshot.error_code}`);
+    } else if (snapshot.status === "cancelled") {
+      appendTerminalMessage(snapshot.task_id, "system", "Task cancelled.");
+    }
+  }, [appendTerminalMessage, persistTask]);
+
+  const applyV2Event = useCallback((event: {
+    task_id: string;
+    revision: number;
+    event_type: string;
+    message: string;
+    payload: Record<string, unknown>;
+  }) => {
+    if (event.task_id !== activeTaskRef.current || event.revision <= activeRevisionRef.current) return;
+    activeRevisionRef.current = event.revision;
+    setActiveRevision(event.revision);
+    setCurrentStep(event.message || event.event_type.replaceAll("_", " "));
+    const statusByEvent: Record<string, TaskStatus> = {
+      task_started: "executing",
+      approval_required: "awaiting_approval",
+      approval_accepted: "executing",
+      task_completed: "completed",
+      task_failed: "failed",
+      task_cancelled: "cancelled",
+    };
+    const next = statusByEvent[event.event_type];
+    if (next) setStatus(next);
+    if (event.event_type === "task_completed") {
+      appendTerminalMessage(event.task_id, "assistant", event.message);
+      setPendingApproval(null);
+      setNotification("Task completed after verification.");
+    } else if (event.event_type === "task_failed") {
+      const code = typeof event.payload.code === "string" ? event.payload.code : "runtime_error";
+      appendTerminalMessage(event.task_id, "system", `Task failed: ${code}`);
+      setPendingApproval(null);
+      setErrorMsg(`Task failed: ${code}`);
+    } else if (event.event_type === "task_cancelled") {
+      appendTerminalMessage(event.task_id, "system", "Task cancelled.");
+      setPendingApproval(null);
+    }
+  }, [appendTerminalMessage]);
+
+  const handleV1Event = useCallback((event: AgentEvent) => {
+    setLastEvent(event);
+    const statusByEvent: Partial<Record<AgentEvent["event_type"], TaskStatus>> = {
+      task_started: "executing",
+      plan_created: "planning",
+      tool_started: "executing",
+      approval_required: "awaiting_approval",
+      task_completed: "completed",
+      task_failed: "failed",
+      task_cancelled: "cancelled",
+    };
+    const next = statusByEvent[event.event_type];
+    if (next) setStatus(next);
+    setCurrentStep(event.message || event.event_type.replaceAll("_", " "));
+    if (event.event_type === "approval_required") setNotification("Action requires your approval.");
+    if (event.event_type === "task_completed") {
+      appendTerminalMessage(event.task_id, "assistant", event.message);
+      setNotification("Task completed after verification.");
+    }
+    if (event.event_type === "task_failed") {
+      appendTerminalMessage(event.task_id, "system", event.message);
+      setErrorMsg(event.message);
+    }
+    if (event.event_type === "task_cancelled") appendTerminalMessage(event.task_id, "system", event.message);
+  }, [appendTerminalMessage]);
+
+  useEffect(() => {
+    let mounted = true;
+    let legacyUnsubscribe: (() => void) | null = null;
+    let currentStream: V2EventStream | null = null;
+
+    const connectV2 = (sessionId: string) => {
+      currentStream?.close();
+      const stream = apiClient.subscribeV2Events(sessionId, {
+        onEvent: applyV2Event,
+        onSnapshot: applySnapshot,
+        onConnection: (connection) => {
+          if (mounted) setV2Connection(connection);
+        },
+        onError: (error) => {
+          if (mounted && !(error instanceof ApiClientError && error.status === 404)) {
+            setErrorMsg(error.message);
+          }
+        },
+        onRuntimeRestart: (newHealth) => {
+          if (!mounted) return;
+          currentStream?.close();
+          currentStream = null;
+          streamRef.current = null;
+          runtimeSessionRef.current = newHealth.runtime_session_id ?? null;
+          activeTaskRef.current = null;
+          activeRevisionRef.current = 0;
+          setHealth(newHealth);
+          setActiveTaskId(null);
+          setActiveRevision(0);
+          setStatus("idle");
+          setCurrentStep(null);
+          setPendingApproval(null);
+          persistTask(null);
+          setNotification("The local agent restarted. Tasks from the previous session are no longer available.");
+          if (newHealth.runtime_session_id) {
+            window.setTimeout(() => {
+              if (mounted) connectV2(newHealth.runtime_session_id!);
+            }, 0);
+          }
+        },
+      });
+      currentStream = stream;
+      streamRef.current = stream;
+      return stream;
+    };
+
+    const bootstrap = async () => {
+      try {
+        const discovered = await apiClient.health();
+        if (!mounted) return;
+        setHealth(discovered);
+        setApiConnected(true);
+        const mode: ApiMode = discovered.service === "devmate-local-agent" && discovered.runtime_session_id
+          ? "v2"
+          : "v1";
+        apiModeRef.current = mode;
+        setApiMode(mode);
+
+        if (mode === "v2" && discovered.runtime_session_id) {
+          const stored = readPersistedTask();
+          const sameSession = stored?.runtimeSessionId === discovered.runtime_session_id;
+          if (stored && !sameSession) {
+            persistTask(null);
+            setNotification("The local agent restarted. The previous session task cannot be recovered.");
+          }
+          const stream = connectV2(discovered.runtime_session_id);
+          if (stored && sameSession) {
+            activeTaskRef.current = stored.taskId;
+            runtimeSessionRef.current = stored.runtimeSessionId;
+            setActiveTaskId(stored.taskId);
+            try {
+              await stream.recover(stored.taskId);
+            } catch (error) {
+              persistTask(null);
+              setActiveTaskId(null);
+              activeTaskRef.current = null;
+              if (!(error instanceof ApiClientError && error.status === 404)) throw error;
+              setNotification("The previous task is no longer retained by this runtime.");
+            }
+          } else {
+            const snapshot = await apiClient.getStatus();
+            if (mounted) setStatus(snapshot.status);
+          }
+        } else {
+          legacyUnsubscribe = apiClient.subscribeEvents(handleV1Event);
+          const snapshot = await apiClient.getStatus();
+          if (!mounted) return;
+          setStatus(snapshot.status);
+          setCurrentStep(snapshot.current_step ?? null);
+          setActiveTaskId(snapshot.current_task_id ?? null);
+          activeTaskRef.current = snapshot.current_task_id ?? null;
+          if (snapshot.pending_approval_id && snapshot.current_task_id) {
+            setPendingApproval({
+              approvalId: snapshot.pending_approval_id,
+              summary: "Approval is pending. Review the action in the Dashboard.",
+              expiresAt: "",
+            });
+          }
+        }
+      } catch (error) {
+        if (mounted) {
+          setApiConnected(false);
+          setErrorMsg(error instanceof Error ? error.message : "Failed to reach the local agent.");
+        }
+      }
+    };
+
+    void bootstrap();
+    return () => {
+      mounted = false;
+      currentStream?.close();
+      streamRef.current = null;
+      legacyUnsubscribe?.();
+    };
+  }, [applySnapshot, applyV2Event, handleV1Event, persistTask]);
+
+  async function ensureMode(): Promise<ApiMode> {
+    if (apiConnected && health) return apiModeRef.current;
+    const discovered = await apiClient.health();
+    setHealth(discovered);
+    setApiConnected(true);
+    const mode: ApiMode = discovered.service === "devmate-local-agent" && discovered.runtime_session_id
+      ? "v2"
+      : "v1";
+    apiModeRef.current = mode;
+    setApiMode(mode);
+    if (mode === "v2" && discovered.runtime_session_id && !streamRef.current) {
+      runtimeSessionRef.current = discovered.runtime_session_id;
+      streamRef.current = apiClient.subscribeV2Events(discovered.runtime_session_id, {
+        onEvent: applyV2Event,
+        onSnapshot: applySnapshot,
+        onConnection: setV2Connection,
+        onRuntimeRestart: (nextHealth) => {
+          setHealth(nextHealth);
+          setApiConnected(true);
+          setActiveTaskId(null);
+          activeTaskRef.current = null;
+          setStatus("idle");
+          persistTask(null);
+          setNotification("The local agent restarted. Tasks from the previous session are no longer available.");
+        },
+        onError: (error) => setErrorMsg(error.message),
+      });
+    }
+    return mode;
+  }
+
+  async function handleSend(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed) return;
+    if (!trimmed || isSubmitting) return;
 
     setErrorMsg(null);
+    setNotification(null);
     setInput("");
+    setView("dashboard");
     setStatus("planning");
-    setMessages((prev) => [...prev, { id: createRequestId(), role: "user", content: trimmed }]);
+    setIsSubmitting(true);
+    const requestId = createRequestId();
+    setMessages((previous) => [...previous, {
+      id: requestId,
+      role: "user",
+      content: trimmed,
+      createdAt: new Date().toISOString(),
+    }]);
 
     try {
-      const res = await apiClient.sendMessage({
-        request_id: createRequestId(),
-        message: trimmed,
-        source: "main_chat",
-      });
-      setStatus(res.status);
-      setActiveTaskId(res.task_id);
-      setMessages((prev) => [
-        ...prev,
-        { id: res.task_id, role: "assistant", content: res.reply },
-      ]);
-      if (res.requires_approval && res.approval_id) {
-        setPendingApproval({
-          approvalId: res.approval_id,
-          taskId: res.task_id,
-          summary: res.approval_summary || "Approve sensitive action?",
+      const mode = await ensureMode();
+      if (mode === "v2") {
+        const receipt = await apiClient.submitTask({
+          request_id: requestId,
+          message: trimmed,
+          source: "main_chat",
         });
+        runtimeSessionRef.current = receipt.runtime_session_id;
+        activeTaskRef.current = receipt.task_id;
+        activeRevisionRef.current = receipt.revision;
+        setActiveTaskId(receipt.task_id);
+        setActiveRevision(receipt.revision);
+        setStatus(receipt.status);
+        setCurrentStep("Request accepted; waiting for the local planner");
+        persistTask({ runtimeSessionId: receipt.runtime_session_id, taskId: receipt.task_id, requestId });
+        const stream = streamRef.current;
+        if (stream) await stream.recover(receipt.task_id);
+        else applySnapshot(await apiClient.getTaskSnapshot(receipt.task_id));
+      } else {
+        const response = await apiClient.sendMessage({
+          request_id: requestId,
+          message: trimmed,
+          source: "main_chat",
+        });
+        setApiConnected(true);
+        activeTaskRef.current = response.task_id;
+        setActiveTaskId(response.task_id);
+        setStatus(response.status);
+        setCurrentStep(response.status === "completed"
+          ? "Verified result is shown in the conversation."
+          : response.requires_approval
+            ? "Waiting for an explicit user decision."
+            : response.reply);
+        setMessages((previous) => [...previous, {
+          id: `${response.task_id}-assistant-result`,
+          role: "assistant",
+          content: response.reply,
+          createdAt: new Date().toISOString(),
+        }]);
+        if (response.requires_approval && response.approval_id) {
+          setPendingApproval({
+            approvalId: response.approval_id,
+            summary: response.approval_summary || "Review the action before approving.",
+            expiresAt: "",
+          });
+          setNotification("Action requires your approval.");
+        } else if (response.status === "completed") {
+          setNotification("Task completed.");
+        }
       }
-    } catch (err) {
+    } catch (error) {
+      setApiConnected(false);
       setStatus("failed");
-      setErrorMsg(err instanceof Error ? err.message : "Failed to reach local agent API.");
+      setErrorMsg(error instanceof Error ? error.message : "Failed to reach the local agent API.");
+    } finally {
+      setIsSubmitting(false);
     }
   }
 
   async function handleDecision(approved: boolean) {
-    if (!pendingApproval) return;
+    if (!pendingApproval || !activeTaskId || approvalBusy) return;
+    setApprovalBusy(true);
+    setErrorMsg(null);
     try {
-      const res = await apiClient.confirm({
-        approval_id: pendingApproval.approvalId,
-        task_id: pendingApproval.taskId,
-        approved,
-      });
-      setStatus(res.status);
-      setPendingApproval(null);
-      setMessages((prev) => [
-        ...prev,
-        { id: createRequestId(), role: "system", content: res.message },
-      ]);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to send confirmation.");
+      if (apiModeRef.current === "v2") {
+        const result = await apiClient.decideApproval(activeTaskId, pendingApproval.approvalId, {
+          revision: activeRevisionRef.current,
+          approved,
+        });
+        applySnapshot(result);
+        setNotification(approved ? "Approval accepted; execution is continuing." : "Action denied.");
+      } else {
+        const result = await apiClient.confirm({
+          approval_id: pendingApproval.approvalId,
+          task_id: activeTaskId,
+          approved,
+        });
+        setStatus(result.status);
+        setPendingApproval(null);
+        setNotification(result.message);
+        appendTerminalMessage(`${activeTaskId}-${approved ? "approved" : "denied"}`, "system", result.message);
+      }
+    } catch (error) {
+      if (apiModeRef.current === "v2" && activeTaskId) {
+        try {
+          applySnapshot(await apiClient.getTaskSnapshot(activeTaskId));
+          setNotification("Task status refreshed. Review the current approval state.");
+        } catch (refreshError) {
+          setErrorMsg(refreshError instanceof Error ? refreshError.message : "Could not refresh task state.");
+        }
+      } else {
+        setErrorMsg(error instanceof Error ? error.message : "Failed to send approval decision.");
+      }
+    } finally {
+      setApprovalBusy(false);
     }
   }
 
   async function handleCancel() {
-    if (!activeTaskId) return;
+    if (!activeTaskId || isCancelling) return;
+    setErrorMsg(null);
+    setIsCancelling(true);
+    setNotification("Cancellation requested. Waiting for the local worker to stop.");
     try {
-      const res = await apiClient.cancel({ task_id: activeTaskId });
-      setStatus(res.status);
-      setPendingApproval(null);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to cancel task.");
+      if (apiModeRef.current === "v2") {
+        await apiClient.cancelTask(activeTaskId);
+        applySnapshot(await apiClient.getTaskSnapshot(activeTaskId));
+      } else {
+        const result = await apiClient.cancel({ task_id: activeTaskId });
+        setStatus(result.status);
+        setCurrentStep(result.message);
+        setPendingApproval(null);
+        setNotification(result.message);
+      }
+    } catch (error) {
+      if (apiModeRef.current === "v2") {
+        try {
+          applySnapshot(await apiClient.getTaskSnapshot(activeTaskId));
+        } catch (refreshError) {
+          setErrorMsg(refreshError instanceof Error ? refreshError.message : "Failed to recover task state.");
+        }
+      } else {
+        setErrorMsg(error instanceof Error ? error.message : "Failed to cancel task.");
+      }
+    } finally {
+      setIsCancelling(false);
     }
   }
 
+  function startConversation() {
+    setView("dashboard");
+    window.setTimeout(() => inputRef.current?.focus(), 0);
+  }
+
+  function openSettings() {
+    setSettingsOpen(true);
+    setView("dashboard");
+  }
+
+  const connectionTone: ConnectionTone = apiConnected === true ? "online" : apiConnected === false ? "offline" : "unknown";
+  const connectionLabel = apiConnected === true ? "AGENT ONLINE" : apiConnected === false ? "AGENT OFFLINE" : "CONNECTING";
+  const canCancel = Boolean(activeTaskId && ["planning", "executing", "awaiting_approval"].includes(status));
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col max-w-4xl mx-auto p-6">
-      <header className="flex items-center justify-between border-b border-slate-800 pb-4 mb-4">
-        <div className="flex items-center gap-3">
-          <div className="h-9 w-9 rounded-lg bg-indigo-600 flex items-center justify-center font-bold text-sm">
-            DM
-          </div>
-          <div>
-            <h1 className="text-lg font-semibold leading-tight">DevMate</h1>
-            <p className="text-xs text-slate-400">Pet: Default Placeholder • Local Windows Agent</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-xs px-2.5 py-1 rounded-full bg-slate-800 text-slate-300">
-            Status: {status}
-          </span>
-          {status === "awaiting_approval" && (
-            <button
-              type="button"
-              onClick={handleCancel}
-              className="text-xs px-2.5 py-1 rounded bg-rose-700 hover:bg-rose-600"
-            >
-              Cancel
-            </button>
-          )}
-        </div>
-      </header>
-
-      {lastEvent && (
-        <div className="mb-3 rounded border border-slate-800 bg-slate-900 px-3 py-2 text-xs text-slate-300">
-          <span className="font-mono text-indigo-400">{lastEvent.event_type}</span>: {lastEvent.message}
-        </div>
-      )}
-
-      {pendingApproval && (
-        <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-950/40 p-3 flex items-center justify-between gap-4">
-          <div className="text-sm text-amber-200">{pendingApproval.summary}</div>
-          <div className="flex gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => handleDecision(true)}
-              className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-medium"
-            >
-              Approve
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDecision(false)}
-              className="px-3 py-1 rounded bg-slate-700 hover:bg-slate-600 text-xs font-medium"
-            >
-              Deny
-            </button>
-          </div>
-        </div>
-      )}
-
-      {errorMsg && (
-        <div className="mb-3 rounded border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
-          {errorMsg}
-        </div>
-      )}
-
-      <main className="flex-1 overflow-y-auto rounded-lg border border-slate-800 bg-slate-900/60 p-4 space-y-3 mb-4">
-        {messages.length === 0 ? (
-          <p className="text-sm text-slate-400">
-            Ask DevMate to inspect Antigravity, open VS Code, or run a local task.
-          </p>
+    <div className="app-root">
+      <TerminalWindow
+        currentPage={view}
+        connectionTone={connectionTone}
+        connectionLabel={connectionLabel}
+        onNavigate={setView}
+      >
+        {view === "home" ? (
+          <HomePage
+            health={health}
+            connected={apiConnected}
+            status={status}
+            activeTaskId={activeTaskId}
+            pendingApproval={Boolean(pendingApproval)}
+            onOpenDashboard={() => setView("dashboard")}
+            onStartConversation={startConversation}
+            onOpenSettings={openSettings}
+          />
         ) : (
-          messages.map((m) => (
-            <div key={m.id} className="text-sm">
-              <span className="font-semibold text-indigo-300 mr-2">
-                {m.role === "user" ? "You" : m.role === "assistant" ? "DevMate" : "System"}:
-              </span>
-              <span className="text-slate-200">{m.content}</span>
-            </div>
-          ))
+          <Dashboard
+            input={input}
+            inputRef={inputRef}
+            messages={messages}
+            status={status}
+            activeTaskId={activeTaskId}
+            currentStep={currentStep}
+            activeRevision={activeRevision}
+            pendingApproval={pendingApproval}
+            lastEvent={lastEvent}
+            errorMsg={errorMsg}
+            apiConnected={apiConnected}
+            v2Connection={v2Connection}
+            notification={notification}
+            isSubmitting={isSubmitting}
+            isCancelling={isCancelling}
+            approvalBusy={approvalBusy}
+            canCancel={canCancel}
+            petProfile={petProfile}
+            settingsOpen={settingsOpen}
+            apiMode={apiMode}
+            onInput={setInput}
+            onSend={handleSend}
+            onCancel={handleCancel}
+            onDecision={handleDecision}
+            onDismiss={() => setNotification(null)}
+            onToggleSettings={() => setSettingsOpen((open) => !open)}
+            onCloseSettings={() => setSettingsOpen(false)}
+            onSavePet={(profile) => {
+              setPetProfile(profile);
+              setNotification(`Pet preview updated to ${profile.name}.`);
+            }}
+          />
         )}
-      </main>
-
-      <form onSubmit={handleSend} className="flex gap-2">
-        <input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Type a request for DevMate..."
-          className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-        />
-        <button
-          type="submit"
-          className="rounded-lg bg-indigo-600 hover:bg-indigo-500 px-4 py-2.5 text-sm font-medium"
-        >
-          Send
-        </button>
-      </form>
+      </TerminalWindow>
     </div>
   );
+}
+
+interface DashboardProps {
+  input: string;
+  inputRef: React.RefObject<HTMLInputElement>;
+  messages: ChatEntry[];
+  status: TaskStatus;
+  activeTaskId: string | null;
+  currentStep: string | null;
+  activeRevision: number;
+  pendingApproval: PendingApproval | null;
+  lastEvent: AgentEvent | null;
+  errorMsg: string | null;
+  apiConnected: boolean | null;
+  v2Connection: string;
+  notification: string | null;
+  isSubmitting: boolean;
+  isCancelling: boolean;
+  approvalBusy: boolean;
+  canCancel: boolean;
+  petProfile: LocalPetProfile;
+  settingsOpen: boolean;
+  apiMode: ApiMode;
+  onInput: (value: string) => void;
+  onSend: (event: React.FormEvent<HTMLFormElement>) => void;
+  onCancel: () => void;
+  onDecision: (approved: boolean) => void;
+  onDismiss: () => void;
+  onToggleSettings: () => void;
+  onCloseSettings: () => void;
+  onSavePet: (profile: LocalPetProfile) => void;
+}
+
+function Dashboard(props: DashboardProps) {
+  const {
+    input, inputRef, messages, status, activeTaskId, currentStep, activeRevision,
+    pendingApproval, lastEvent, errorMsg, apiConnected, v2Connection, notification,
+    isSubmitting, isCancelling, approvalBusy, canCancel, petProfile, settingsOpen,
+    apiMode, onInput, onSend, onCancel, onDecision, onDismiss, onToggleSettings,
+    onCloseSettings, onSavePet,
+  } = props;
+  const connectionTone: ConnectionTone = apiConnected === true ? "online" : apiConnected === false ? "offline" : "unknown";
+  const lifecycle: Array<{ status: TaskStatus; label: string }> = [
+    { status: "planning", label: "Accepted" },
+    { status: "executing", label: "Executing" },
+    { status: "awaiting_approval", label: "Approval" },
+    { status: "completed", label: "Verified" },
+    { status: "failed", label: "Failed" },
+    { status: "cancelled", label: "Cancelled" },
+  ];
+  const approvalExpiry = pendingApproval?.expiresAt
+    ? new Date(pendingApproval.expiresAt).toLocaleTimeString()
+    : null;
+
+  return (
+    <main className="terminal-page dashboard-layout">
+      <aside className="dashboard-sidebar" aria-label="Dashboard sidebar">
+        <TerminalPanel className="sidebar-panel">
+          <div className="pet-mark" aria-hidden="true">{petProfile.name.slice(0, 2).toUpperCase()}</div>
+          <div className="pet-name">{petProfile.name}</div>
+          <div className="pet-detail">{petProfile.tone} · {petProfile.personality}</div>
+        </TerminalPanel>
+        <TerminalPanel className="sidebar-panel sidebar-nav" title="Commands">
+          <button type="button" className="sidebar-command" onClick={() => inputRef.current?.focus()}>new conversation</button>
+          <button type="button" className="sidebar-command" onClick={onToggleSettings}>pet settings</button>
+        </TerminalPanel>
+        <TerminalPanel className="sidebar-panel">
+          <div className="runtime-label">Runtime</div>
+          <TerminalStatus tone={connectionTone} label={apiConnected ? "ONLINE" : apiConnected === false ? "OFFLINE" : "CHECKING"} />
+          {apiMode === "v2" && <div className="pet-detail">events: {v2Connection}</div>}
+        </TerminalPanel>
+      </aside>
+
+      <section className="dashboard-main" aria-label="DevMate dashboard">
+        <div className="dashboard-toolbar">
+          <div>
+            <p className="home-kicker"><TerminalPrompt>devmate@local $</TerminalPrompt> dashboard</p>
+            <h1 className="dashboard-title">LOCAL ASSISTANT SESSION</h1>
+          </div>
+          <div className="dashboard-tools">
+            {activeTaskId && <TerminalBadge tone="dim">rev {activeRevision}</TerminalBadge>}
+            <TerminalBadge tone={status === "awaiting_approval" ? "amber" : status === "failed" ? "amber" : "green"}>
+              {formatStatus(status)}
+            </TerminalBadge>
+            {canCancel && (
+              <TerminalButton variant="danger" onClick={onCancel} disabled={isCancelling}>
+                {isCancelling ? "Waiting for stop…" : "Cancel task"}
+              </TerminalButton>
+            )}
+          </div>
+        </div>
+
+        {activeTaskId && (
+          <TerminalPanel className="sidebar-panel" title="Task lifecycle">
+            <div className="task-progress">
+              {lifecycle.map((step) => {
+                const current = step.status === status;
+                const terminal = ["completed", "failed", "cancelled"].includes(status) && current;
+                return <span key={step.status} className={`progress-step ${current ? "is-current" : ""} ${terminal ? "is-terminal" : ""}`}>{step.label}</span>;
+              })}
+            </div>
+            {isCancelling && <p className="dashboard-alert dashboard-alert--amber">Cancellation requested; waiting until the worker stops.</p>}
+            {currentStep && <p className="pet-detail">{currentStep}</p>}
+            <p className="pet-detail">Task ID: {activeTaskId}</p>
+          </TerminalPanel>
+        )}
+
+        {apiConnected === false && (
+          <div role="alert" className="dashboard-alert dashboard-alert--amber">
+            Local agent API is unreachable at 127.0.0.1:8000. The Dashboard remains available for history and settings.
+          </div>
+        )}
+        {notification && (
+          <div role="status" className="dashboard-alert">
+            <span>{notification}</span>
+            <TerminalButton variant="quiet" onClick={onDismiss}>Dismiss</TerminalButton>
+          </div>
+        )}
+        {errorMsg && <div role="alert" className="dashboard-alert dashboard-alert--error">{errorMsg}</div>}
+        {lastEvent && apiMode === "v1" && (
+          <div className="dashboard-alert"><TerminalPrompt>{lastEvent.event_type}</TerminalPrompt>: {lastEvent.message}</div>
+        )}
+
+        {pendingApproval && (
+          <TerminalPanel className="approval-panel" title="Approval / user decision required">
+            <div className="approval-heading">Review before execution</div>
+            <div className="approval-summary">{pendingApproval.summary}</div>
+            {approvalExpiry && <div className="pet-detail">Expires at {approvalExpiry}</div>}
+            <div className="pet-detail">Approval is bound to this task and expires automatically.</div>
+            <div className="approval-actions">
+              <TerminalButton onClick={() => onDecision(true)} disabled={approvalBusy || isCancelling}>
+                {approvalBusy ? "Submitting…" : "Approve"}
+              </TerminalButton>
+              <TerminalButton variant="danger" onClick={() => onDecision(false)} disabled={approvalBusy || isCancelling}>
+                Deny
+              </TerminalButton>
+            </div>
+          </TerminalPanel>
+        )}
+
+        {settingsOpen && (
+          <PetSettingsDrawer
+            profile={petProfile}
+            open={settingsOpen}
+            onClose={onCloseSettings}
+            onSave={onSavePet}
+          />
+        )}
+
+        <TerminalPanel className="chat-log" title="Conversation / local runtime">
+          {messages.length === 0 ? (
+            <p className="chat-empty">No messages yet. Submit a task below. The current local agent accepts “Python version” and “confirm Python version”.</p>
+          ) : messages.map((message) => (
+            <div key={message.id} className={`chat-entry chat-entry--${message.role}`}>
+              <span className="chat-entry-label">{message.role === "user" ? "you" : message.role === "assistant" ? petProfile.name : "system"}</span>
+              <span className="chat-entry-content">
+                {message.content}<span className="chat-entry-time">{new Date(message.createdAt).toLocaleTimeString()}</span>
+              </span>
+            </div>
+          ))}
+        </TerminalPanel>
+
+        <TerminalPanel>
+          <form onSubmit={onSend} className="composer" aria-label="Message composer">
+            <span className="composer-prompt" aria-hidden="true">$</span>
+            <div className="terminal-input-wrap">
+              <input
+                ref={inputRef}
+                value={input}
+                onChange={(event) => onInput(event.target.value)}
+                placeholder="Type a request for DevMate..."
+                aria-label="Type a request for DevMate"
+                className="terminal-input"
+                disabled={isSubmitting}
+              />
+              {!input && <span className="terminal-cursor" aria-hidden="true">▋</span>}
+            </div>
+            <TerminalButton type="submit" disabled={!input.trim() || isSubmitting}>
+              {isSubmitting ? "Submitting…" : "Send"}
+            </TerminalButton>
+          </form>
+        </TerminalPanel>
+      </section>
+    </main>
+  );
+}
+
+function readPersistedTask(): PersistedTask | null {
+  try {
+    const stored = localStorage.getItem(TASK_STORAGE_KEY);
+    if (!stored) return null;
+    const parsed = JSON.parse(stored) as Partial<PersistedTask>;
+    if (typeof parsed.runtimeSessionId !== "string" || typeof parsed.taskId !== "string" || typeof parsed.requestId !== "string") return null;
+    return parsed as PersistedTask;
+  } catch {
+    return null;
+  }
+}
+
+function formatStatus(status: TaskStatus): string {
+  const labels: Record<TaskStatus, string> = {
+    idle: "IDLE",
+    planning: "ACCEPTED / PLANNING",
+    executing: "EXECUTING",
+    awaiting_approval: "AWAITING APPROVAL",
+    cancelled: "CANCELLED",
+    completed: "COMPLETED · VERIFIED",
+    failed: "FAILED",
+  };
+  return labels[status];
 }
