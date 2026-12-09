@@ -22,6 +22,8 @@ from backend.runtime_v2 import RuntimeV2
 
 
 def create_app(token: str, runtime: Runtime | None = None):
+    from backend.log_safety import install_ticket_redaction
+    install_ticket_redaction()
     if len(token) < 32:
         raise ValueError("A per-session credential is required")
     expected = ("Bearer " + token).encode()

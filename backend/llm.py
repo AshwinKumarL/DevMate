@@ -73,13 +73,18 @@ class ConversationProvider:
                                   "text": {"format": {"type": "json_schema", "name": "devmate_turn",
                                       "schema": schema, "strict": True}}}) as response:
                         if response.status_code >= 400:
-                            raise ModelFailure("llm_request_failed")
+                            code = {401: "llm_authentication_failed", 403: "llm_access_denied",
+                                    404: "llm_model_or_endpoint_not_found", 429: "llm_rate_limited"}.get(
+                                        response.status_code, "llm_request_failed")
+                            raise ModelFailure(code)
                         raw = bytearray()
                         async for chunk in response.aiter_bytes():
                             raw.extend(chunk)
                             if len(raw) > 131072:
                                 raise ModelFailure("llm_response_too_large")
             body = json.loads(raw)
+            if not isinstance(body, dict) or not isinstance(body.get("output"), list):
+                raise ModelFailure("llm_invalid_response")
             if body.get("status") != "completed":
                 raise ModelFailure("llm_incomplete_response")
             text = "".join(c.get("text", "") for item in body.get("output", [])
@@ -92,7 +97,7 @@ class ConversationProvider:
             raise ModelFailure("llm_connection_failed") from exc
         except ModelFailure:
             raise
-        except (ValueError, KeyError, TypeError) as exc:
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise ModelFailure("llm_invalid_response") from exc
 
     def remember(self, conversation_id, message, reply):

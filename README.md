@@ -57,3 +57,19 @@ npm.cmd --prefix desktop run build
 Enter **Python version** for the verified read-only workflow, or **confirm Python version** to exercise the approval UI. For a repeatable demonstration, add `--smoke` to the last command. It sends the request through the actual Electron form and checks the displayed reply, terminal status and WebSocket event before exiting. Close the desktop window to stop the paired runtime. Port 8000 must be free. The mock and real runtimes use the same port in separate sessions.
 
 The development launcher serves the built renderer locally and supplies a fresh API credential from Electron main. Electron Builder is configured to bundle a PyInstaller local-agent sidecar under `resources/backend/`; Electron starts it with a per-launch credential and stops the child on quit. The M01 v2 desktop client uses ticketed WebSockets and task snapshots for recovery. Runtime history holds the last 128 requests in memory; events and audit output are session-local. See the [M01 v2 contract](docs/M01-runtime-v2.md) for the current interface.
+
+
+## Conversational runtime (BAL feature branch)
+
+The source launcher reads the repository's ignored `.env` file. Copy `.env.example`
+locally and set `DEVMATE_LLM_API_KEY`, `DEVMATE_LLM_MODEL`, and optionally
+`DEVMATE_LLM_URL` (defaults to the OpenAI Responses endpoint). Use the complete key
+and exact model ID available to your account. Restart the source app after changing
+settings. Existing process environment values take precedence over `.env`.
+
+Run `.\.venv\Scripts\python.exe -m backend.desktop_session` after the documented
+renderer build. This launches the current source backend and desktop together;
+previously built executables do not automatically include source changes.
+Provider failures are reported explicitly. Model replies are conversational text;
+only `result_kind=verified_tool` indicates independently verified tool execution.
+See [Ashwin's integration handoff](docs/ASHWIN-M03-M04-integration.md).

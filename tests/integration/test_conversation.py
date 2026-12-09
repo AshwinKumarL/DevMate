@@ -40,6 +40,7 @@ def test_conversation_followup_context_and_no_tool(monkeypatch):
         runtime = RuntimeV2(Runtime(conversation_provider=model))
         task = await submit(runtime)
         assert task.status == "completed" and task.reply == "A function calls itself."
+        assert runtime.snapshot(task).result_kind == "conversation"
         await submit(runtime, "Give another example", "two")
         assert requests[1]["input"][0]["content"] == "Explain recursion"
         assert requests[1]["input"][1]["content"] == task.reply
@@ -91,6 +92,7 @@ def test_multistep_approval_and_failed_verification(monkeypatch):
         assert task.reply != "invented success"
         if expected == "completed":
             assert task.reply.count("Verified Python") == 2
+            assert runtime.snapshot(task).result_kind == "verified_tool"
         assert runtime.audit_events
     asyncio.run(scenario(VERSION_TOOL, "completed"))
     asyncio.run(scenario(replace(VERSION_TOOL, observe=bad_observation), "failed"))
@@ -111,6 +113,16 @@ def test_cancel_during_model_request():
         await task.worker
         assert task.status == "cancelled"
     asyncio.run(scenario())
+
+
+def test_ticket_log_redaction():
+    import logging
+    from backend.log_safety import TicketRedaction
+    record = logging.LogRecord("uvicorn.error", logging.INFO, "", 0,
+        'WebSocket %s [accepted]', ('/api/v2/agent/events?ticket=private-ticket',), None)
+    assert TicketRedaction().filter(record)
+    assert "private-ticket" not in record.getMessage()
+    assert "[REDACTED]" in record.getMessage()
 
 
 @pytest.mark.parametrize("content", [
@@ -142,3 +154,59 @@ def test_disabled_tool_and_changed_approval_are_rejected(monkeypatch):
                 ApprovalDecisionV2(revision=task.revision, approved=True))
         assert task.status == "failed"
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status,code", [(401, "llm_authentication_failed"),
+    (403, "llm_access_denied"), (404, "llm_model_or_endpoint_not_found"),
+    (429, "llm_rate_limited"), (500, "llm_request_failed")])
+def test_provider_errors_cross_api_boundary_without_secrets(monkeypatch, status, code):
+    from fastapi.testclient import TestClient
+    from backend.local_api import create_app
+    import time
+    monkeypatch.setenv("DEVMATE_LLM_API_KEY", "private-test-key")
+    monkeypatch.setenv("DEVMATE_LLM_MODEL", "test-model")
+    model = ConversationProvider(transport=httpx.MockTransport(
+        lambda request: httpx.Response(status, text="private provider detail")))
+    with TestClient(create_app("a" * 32, Runtime(conversation_provider=model)),
+                    base_url="http://127.0.0.1", headers={"Authorization": "Bearer " + "a" * 32}) as client:
+        accepted = client.post("/api/v2/agent/tasks", json={
+            "request_id": "failure", "message": "Explain recursion"})
+        assert accepted.status_code == 202
+        url = "/api/v2/agent/tasks/" + accepted.json()["task_id"]
+        for _ in range(100):
+            snapshot = client.get(url)
+            if snapshot.json()["status"] == "failed":
+                break
+            time.sleep(.01)
+        assert snapshot.json()["error_code"] == code
+        assert snapshot.json()["result_kind"] is None
+        assert "private" not in snapshot.text
+
+
+def test_completion_result_kind_survives_snapshot_recovery(monkeypatch):
+    model = provider(monkeypatch, {"reply": "A recursive function calls itself.", "actions": []})
+    async def scenario():
+        runtime = RuntimeV2(Runtime(conversation_provider=model))
+        events = asyncio.Queue()
+        runtime.listeners.add(events)
+        task = await submit(runtime)
+        completion = None
+        while not events.empty():
+            event = events.get_nowait()
+            if event.event_type == "task_completed":
+                completion = event
+        assert completion.payload["result_kind"] == "conversation"
+        runtime.listeners.discard(events)
+        recovered = runtime.snapshot(runtime.get(task.task_id))
+        assert recovered.result_kind == completion.payload["result_kind"]
+        assert recovered.reply == completion.message
+        assert recovered.revision == completion.revision
+    asyncio.run(scenario())
+
+
+def test_canonical_result_kind_fixtures():
+    from pathlib import Path
+    from shared.contracts.api_models import TaskSnapshotV2
+    for kind in ("conversation", "verified_tool"):
+        fixture = Path("shared/contracts/examples/v2-snapshot-" + kind + ".json")
+        assert TaskSnapshotV2.model_validate_json(fixture.read_text()).result_kind == kind

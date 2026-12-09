@@ -25,6 +25,7 @@ class Task:
     id: str = field(default_factory=lambda: str(uuid4()))
     status: TaskStatus = TaskStatus.PLANNING
     reply: str = "Planning"
+    result_kind: str | None = None
     action: Action | None = None
     actions: tuple[Action, ...] = ()
     approval_binding: str | None = None
@@ -155,6 +156,7 @@ class Runtime:
                         turn = await task.worker
                     if not turn.actions:
                         task.reply = turn.reply
+                        task.result_kind = "conversation"
                         task.status = TaskStatus.COMPLETED
                         self.event(task, "task_completed", result_kind="conversation")
                         self.remember(task)
@@ -223,15 +225,17 @@ class Runtime:
                         if not tool.enabled:
                             raise ValueError("tool_disabled")
                         self.event(task, "tool_started", tool=tool.name)
-                        async for update in self.graphs[tool.name].astream(
-                            {"args": action.arguments.model_dump()}, stream_mode="updates"
-                        ):
-                            if "execute" in update:
-                                self.event(task, "tool_completed", tool=tool.name)
-                            if "verify" in update:
-                                version = update["verify"]["output"]
+                        async with asyncio.timeout(tool.timeout_seconds):
+                            async for update in self.graphs[tool.name].astream(
+                                {"args": action.arguments.model_dump()}, stream_mode="updates"
+                            ):
+                                if "execute" in update:
+                                    self.event(task, "tool_completed", tool=tool.name)
+                                if "verify" in update:
+                                    version = update["verify"]["output"]
                         results.append(f"Verified Python {version}")
                 task.reply = "; ".join(results)
+                task.result_kind = "verified_tool"
                 task.status = TaskStatus.COMPLETED
                 self.event(task, "task_completed", tool=tool.name, observed_version=version)
                 self.remember(task)

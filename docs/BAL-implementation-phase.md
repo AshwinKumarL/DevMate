@@ -59,7 +59,7 @@ be promoted to v2 completion. It now remains failed.
 Set DEVMATE_LLM_API_KEY and DEVMATE_LLM_MODEL in the launching PowerShell environment.
 DEVMATE_LLM_URL defaults to https://api.openai.com/v1/responses. Only configure a trusted
 HTTPS service: it receives the selected conversation context and API credential.
-`.env` is not automatically loaded. No credential or model was configured during this work.
+The source launcher now loads the ignored repository `.env` file without overriding process variables. Live configuration was provided later; the actual provider authentication check returned HTTP 401. No successful live inference is claimed.
 Provider tests use httpx.MockTransport; they do not establish real inference quality,
 provider JSON-schema support, account access, cost, or connectivity.
 
@@ -75,8 +75,7 @@ The current desktop treats every completed task as COMPLETED / VERIFIED. Convers
 completion means response delivery, not external-world verification. Before product
 integration, jointly review an additive `result_kind` on task snapshots and completion
 events (`conversation` or `verified_tool`), plus an explicit verification indicator.
-Snapshots must recover this distinction after reconnect. Do not interpret model text as
-execution evidence. No new snapshot field has been silently added in this change.
+Snapshots now recover this distinction after reconnect through the additive `result_kind` field. Completion events carry it in payload.result_kind. Do not interpret model text as execution evidence. Backend implementation and fixtures are available; desktop adoption is pending.
 
 Ashwin integration request: use that agreed field for completion badges, retain normal
 reply rendering, expose actionable provider setup errors, and add the corresponding TS
@@ -112,3 +111,22 @@ approval binding, approved multi-step success, verification failure and inferenc
 Desktop TypeScript typecheck passed; Vitest passed 15 tests (2 files). Existing Vite CJS API deprecation and PostCSS module-type warnings remain.
 No new packaged-app or live LLM acceptance is claimed. M03/M04 remain partial; M07/M08
 are not complete and must not be represented as implemented by this document.
+
+
+## Follow-up hardening, 2026-12-09
+
+- Added result_kind to snapshots and completion-event payloads, with canonical
+  conversation and verified_tool snapshots. Ashwin integration is specified in
+  ASHWIN-M03-M04-integration.md; desktop code remains untouched.
+- Added Uvicorn WebSocket ticket redaction; observed [REDACTED] in a real source launch.
+- Added actionable provider HTTP failure codes without leaking response bodies.
+- Added per-step deadlines inside the sequence deadline.
+- Added source-launch `.env` support with UTF-8 BOM handling and explicit python-dotenv dependency.
+- Full Python suite: **48 passed in 9.62s**. Desktop typecheck passed and Vitest:
+  **15 passed**. Renderer build passed during the source-launch preparation.
+  git diff --check passed with line-ending normalization notices only.
+- Live provider authentication was attempted twice against the model-list endpoint:
+  both returned **HTTP 401**. Saved values had truncated prefixes; the full nonsecret
+  endpoint and intended model were restored locally. Credential correction is pending.
+- Source application restarted with paired backend and connected v2 WebSocket; this
+  is development mode. Existing packaged binaries were not rebuilt.
