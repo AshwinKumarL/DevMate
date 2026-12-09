@@ -34,7 +34,8 @@ def create_app(token: str, runtime: Runtime | None = None):
         if not authorized(connection):
             raise HTTPException(401, "unauthorized")
 
-    runtime = runtime or Runtime()
+    from backend.llm import ConversationProvider
+    runtime = runtime or Runtime(conversation_provider=ConversationProvider())
     runtime_v2 = RuntimeV2(runtime)
     app = FastAPI(openapi_url=None)
     app.state.runtime = runtime
