@@ -9,3 +9,6 @@ httpx>=0.27.0
 pywinauto>=0.6.8
 mss>=9.0.2
 pillow>=10.4.0
+
+# M03 bounded agent workflow
+langgraph>=1,<2

@@ -78,6 +78,90 @@ export interface HealthResponse {
   status: "ok";
   service: string;
   version: string;
+  runtime_session_id?: string | null;
+}
+
+export type SchemaVersionV2 = "2.0";
+
+export interface V2RequestEnvelope {
+  schema_version?: SchemaVersionV2;
+}
+
+export interface V2ResponseEnvelope {
+  schema_version: SchemaVersionV2;
+}
+
+export interface TaskSubmitV2 extends V2RequestEnvelope {
+  request_id: string;
+  message: string;
+  conversation_id?: string | null;
+  source?: InputSource;
+}
+
+export interface TaskAcceptanceV2 extends V2ResponseEnvelope {
+  runtime_session_id: string;
+  request_id: string;
+  task_id: string;
+  conversation_id: string;
+  status: TaskStatus;
+  revision: number;
+}
+
+export interface ApprovalChallengeV2 extends V2ResponseEnvelope {
+  approval_id: string;
+  approval_summary: string;
+  expires_at: string;
+}
+
+export interface TaskSnapshotV2 extends V2ResponseEnvelope {
+  runtime_session_id: string;
+  request_id: string;
+  task_id: string;
+  conversation_id: string;
+  status: TaskStatus;
+  revision: number;
+  current_step?: string | null;
+  reply?: string | null;
+  error_code?: string | null;
+  approval?: ApprovalChallengeV2 | null;
+}
+
+export interface TaskEventV2 extends V2ResponseEnvelope {
+  runtime_session_id: string;
+  task_id: string;
+  revision: number;
+  event_type: string;
+  timestamp: string;
+  message: string;
+  payload: Record<string, unknown>;
+}
+
+export type CancelV2 = V2RequestEnvelope;
+
+export interface CancelResponseV2 extends V2ResponseEnvelope {
+  runtime_session_id: string;
+  task_id: string;
+  status: TaskStatus;
+  revision: number;
+  message: string;
+}
+
+export interface ApprovalDecisionV2 extends V2RequestEnvelope {
+  revision: number;
+  approved: boolean;
+}
+
+export type WsTicketRequestV2 = V2RequestEnvelope;
+
+export interface WsTicketResponseV2 extends V2ResponseEnvelope {
+  runtime_session_id: string;
+  ticket: string;
+  expires_at: string;
+}
+
+export interface RuntimeErrorV2 extends V2ResponseEnvelope {
+  code: string;
+  message: string;
 }
 
 export interface AgentEvent {

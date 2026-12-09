@@ -24,6 +24,12 @@
       "dist-electron/**/*",
       "package.json"
     ],
+    "extraResources": [
+      {
+        "from": "../backend/packaged-dist/devmate-backend",
+        "to": "backend"
+      }
+    ],
     "win": {
       "target": [
         "nsis",
