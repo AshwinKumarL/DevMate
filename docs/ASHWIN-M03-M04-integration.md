@@ -1,5 +1,9 @@
 # Ashwin: exact M03/M04 integration changes
 
+Provider setup, including Groq's free tier and OpenAI billing, is documented in
+LLM-provider-setup.md. Provider/protocol selection is internal backend configuration;
+no desktop model selector or provider credential field is required.
+
 Backend branch: codex/bal-conversational-runtime. No desktop files were edited by BAL.
 
 ## Additive M01 v2 result classification

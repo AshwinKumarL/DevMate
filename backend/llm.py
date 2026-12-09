@@ -37,6 +37,9 @@ class ConversationProvider:
         if not key or not model:
             raise ModelFailure("llm_not_configured")
         endpoint = os.environ.get("DEVMATE_LLM_URL", "https://api.openai.com/v1/responses")
+        protocol = os.environ.get("DEVMATE_LLM_PROTOCOL", "responses")
+        if protocol not in {"responses", "chat_completions"}:
+            raise ModelFailure("llm_invalid_configuration")
         if not endpoint.startswith("https://"):
             raise ModelFailure("llm_invalid_configuration")
         tools = [{"name": t.name, "arguments": t.input_schema.model_json_schema(),
@@ -61,17 +64,25 @@ class ConversationProvider:
                 for value in node:
                     require_properties(value)
         require_properties(schema)
+        messages = history + [{"role": "user", "content": message}]
+        if protocol == "chat_completions":
+            request_body = {"model": model,
+                "messages": [{"role": "system", "content": instructions}] + messages,
+                "max_completion_tokens": 1600,
+                "response_format": {"type": "json_schema", "json_schema": {
+                    "name": "devmate_turn", "schema": schema, "strict": True}}}
+        else:
+            request_body = {"model": model, "store": False, "instructions": instructions,
+                "input": messages, "max_output_tokens": 1600,
+                "text": {"format": {"type": "json_schema", "name": "devmate_turn",
+                                     "schema": schema, "strict": True}}}
         try:
             async with asyncio.timeout(30):
                 async with httpx.AsyncClient(transport=self.transport, timeout=25,
                                              follow_redirects=False) as client:
                     async with client.stream("POST", endpoint,
                             headers={"Authorization": "Bearer " + key},
-                            json={"model": model, "store": False, "instructions": instructions,
-                                  "input": history + [{"role": "user", "content": message}],
-                                  "max_output_tokens": 1600,
-                                  "text": {"format": {"type": "json_schema", "name": "devmate_turn",
-                                      "schema": schema, "strict": True}}}) as response:
+                            json=request_body) as response:
                         raw = bytearray()
                         async for chunk in response.aiter_bytes():
                             raw.extend(chunk)
@@ -92,6 +103,16 @@ class ConversationProvider:
                                     pass
                             raise ModelFailure(code)
             body = json.loads(raw)
+            if protocol == "chat_completions":
+                if not isinstance(body, dict) or not isinstance(body.get("choices"), list) or len(body["choices"]) != 1:
+                    raise ModelFailure("llm_invalid_response")
+                choice = body["choices"][0]
+                if choice.get("finish_reason") != "stop":
+                    raise ModelFailure("llm_incomplete_response")
+                reply = choice.get("message", {})
+                if reply.get("tool_calls") or reply.get("refusal"):
+                    raise ModelFailure("llm_invalid_response")
+                return Turn.model_validate_json(reply.get("content"))
             if not isinstance(body, dict) or not isinstance(body.get("output"), list):
                 raise ModelFailure("llm_invalid_response")
             if body.get("status") != "completed":
