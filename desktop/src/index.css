@@ -63,6 +63,13 @@ button { color: inherit; }
 }
 
 .app-root { min-height: 100vh; padding: 18px; }
+.companion-history { padding: 12px 18px; border-bottom: 1px solid currentColor; }
+.companion-history summary { cursor: pointer; }
+.companion-history-controls, .companion-history li { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.companion-history ul { list-style: none; padding: 0; max-height: 240px; overflow: auto; }
+.companion-history button, .companion-history input { padding: 6px 10px; border: 1px solid currentColor; }
+.companion-history button[aria-current="true"] { text-decoration: underline; }
+.companion-history button:disabled { opacity: .55; }
 
 .terminal-frame {
   display: flex;

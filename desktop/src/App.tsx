@@ -11,6 +11,7 @@ import {
   PetSettingsDrawer,
   type LocalPetProfile,
 } from "./components/PetSettingsDrawer";
+import { ChatHistory, readHistory, saveHistory } from "./components/ChatHistory";
 import { HomePage } from "./components/HomePage";
 import {
   TerminalBadge,
@@ -23,7 +24,7 @@ import {
   type TerminalPage,
 } from "./components/terminal/TerminalPrimitives";
 
-interface ChatEntry {
+export interface ChatEntry {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
@@ -44,11 +45,23 @@ interface PersistedTask {
 
 type ApiMode = "v1" | "v2";
 const TASK_STORAGE_KEY = "devmate.activeTask.v2";
+const newConversationId = () => `chat-${createRequestId()}`;
 
 export function App() {
   const [view, setView] = useState<TerminalPage>("home");
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<ChatEntry[]>([]);
+  const [conversationId, setConversationId] = useState(newConversationId);
+  const [privateChat, setPrivateChat] = useState(false);
+  const [history, setHistory] = useState(readHistory);
+  const [historyError, setHistoryError] = useState(false);
+  const privateChatRef = useRef(false);
+  useEffect(() => {
+    if (privateChat || !messages.some((entry) => entry.role === "user")) return;
+    const updated = saveHistory(conversationId, messages);
+    if (updated) setHistory(updated);
+    setHistoryError(!updated);
+  }, [conversationId, messages, privateChat]);
   const [status, setStatus] = useState<TaskStatus>("idle");
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [activeRevision, setActiveRevision] = useState(0);
@@ -74,7 +87,7 @@ export function App() {
   const apiModeRef = useRef<ApiMode>("v1");
 
   const persistTask = useCallback((task: PersistedTask | null) => {
-    if (!task) {
+    if (!task || privateChatRef.current) {
       localStorage.removeItem(TASK_STORAGE_KEY);
       return;
     }
@@ -352,6 +365,7 @@ export function App() {
         const receipt = await apiClient.submitTask({
           request_id: requestId,
           message: trimmed,
+          conversation_id: conversationId,
           source: "main_chat",
         });
         runtimeSessionRef.current = receipt.runtime_session_id;
@@ -369,6 +383,7 @@ export function App() {
         const response = await apiClient.sendMessage({
           request_id: requestId,
           message: trimmed,
+          conversation_id: conversationId,
           source: "main_chat",
         });
         setApiConnected(true);
@@ -490,6 +505,28 @@ export function App() {
   const connectionLabel = apiConnected === true ? "AGENT ONLINE" : apiConnected === false ? "AGENT OFFLINE" : "CONNECTING";
   const canCancel = Boolean(activeTaskId && ["planning", "executing", "awaiting_approval"].includes(status));
 
+  const canSwitchThread = !isSubmitting && !["planning", "executing", "awaiting_approval"].includes(status);
+
+  function switchThread(id: string, entries: ChatEntry[], isPrivate: boolean) {
+    if (!canSwitchThread) return;
+    persistTask(null);
+    activeTaskRef.current = null;
+    activeRevisionRef.current = 0;
+    setActiveTaskId(null);
+    setActiveRevision(0);
+    setStatus("idle");
+    setCurrentStep(null);
+    setPendingApproval(null);
+    setLastEvent(null);
+    setErrorMsg(null);
+    setNotification(null);
+    setInput("");
+    setConversationId(id);
+    setMessages(entries);
+    privateChatRef.current = isPrivate;
+    setPrivateChat(isPrivate);
+  }
+
   return (
     <div className="app-root">
       <TerminalWindow
@@ -510,6 +547,24 @@ export function App() {
             onOpenSettings={openSettings}
           />
         ) : (
+          <>
+          <ChatHistory
+            threads={history}
+            activeId={conversationId}
+            privateChat={privateChat}
+            canSwitch={canSwitchThread}
+            storageError={historyError}
+            onNew={(isPrivate) => switchThread(newConversationId(), [], isPrivate)}
+            onOpen={(thread) => switchThread(thread.id, thread.messages, false)}
+            onDelete={(id) => {
+              if (!canSwitchThread) return;
+              const updated = saveHistory(id, []);
+              setHistoryError(!updated);
+              if (!updated) return;
+              setHistory(updated);
+              if (id === conversationId) switchThread(newConversationId(), [], false);
+            }}
+          />
           <Dashboard
             input={input}
             inputRef={inputRef}
@@ -543,6 +598,7 @@ export function App() {
               setNotification(`Pet preview updated to ${profile.name}.`);
             }}
           />
+          </>
         )}
       </TerminalWindow>
     </div>

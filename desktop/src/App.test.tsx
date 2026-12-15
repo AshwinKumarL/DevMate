@@ -202,6 +202,7 @@ describe("App", () => {
     await waitFor(() => expect(recover).toHaveBeenCalledWith("task-v2-1"));
     expect(mockedClient.submitTask).toHaveBeenCalledWith({
       request_id: "req-test-1", message: "Check the Python runtime", source: "main_chat",
+      conversation_id: expect.stringMatching(/^chat-/),
     });
     expect(screen.getByText("Running registered tool")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel task" }));
