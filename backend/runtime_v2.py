@@ -26,6 +26,7 @@ class V2Task:
     revision: int = 0
     current_step: str = "Accepted"
     reply: str | None = None
+    result_kind: str | None = None
     error_code: str | None = None
     approval_id: str | None = None
     approval_summary: str | None = None
@@ -58,7 +59,8 @@ class RuntimeV2:
         return TaskSnapshotV2(runtime_session_id=self.session_id, request_id=task.request.request_id,
             task_id=task.task_id, conversation_id=task.request.conversation_id or "default",
             status=task.status, revision=task.revision, current_step=task.current_step,
-            reply=task.reply, error_code=task.error_code, approval=approval)
+            reply=task.reply, error_code=task.error_code, approval=approval,
+            result_kind=task.result_kind)
 
     def emit(self, task, event_type, message="", *, increment=False, **payload):
         if increment:
@@ -174,7 +176,9 @@ class RuntimeV2:
                     task.expiry_worker = asyncio.create_task(self._expire(task, task.approval_id))
                 elif legacy.status == TaskStatus.COMPLETED:
                     task.reply = legacy.reply
-                    self.transition(task, TaskStatus.COMPLETED, "task_completed", legacy.reply or "Verified")
+                    task.result_kind = task.legacy_task.result_kind if task.legacy_task else None
+                    self.transition(task, TaskStatus.COMPLETED, "task_completed", legacy.reply or "Completed",
+                                    result_kind=task.result_kind)
                 else:
                     task.error_code = legacy.reply or "task_failed"
                     self.transition(task, TaskStatus.FAILED, "task_failed", task.error_code,
@@ -349,5 +353,11 @@ class RuntimeV2:
                 raise HTTPException(502, "approval_execution_failed")
             async with task.lock:
                 task.reply = legacy_task.reply
-                self.transition(task, TaskStatus.COMPLETED, "task_completed", legacy_task.reply or "Verified")
+                if legacy_task.status == TaskStatus.COMPLETED:
+                    task.result_kind = legacy_task.result_kind
+                    self.transition(task, TaskStatus.COMPLETED, "task_completed", legacy_task.reply or "Completed",
+                                    result_kind=task.result_kind)
+                elif legacy_task.status == TaskStatus.FAILED:
+                    task.error_code = legacy_task.reply
+                    self.transition(task, TaskStatus.FAILED, "task_failed", legacy_task.reply, code=task.error_code)
         return task

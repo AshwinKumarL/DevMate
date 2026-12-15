@@ -55,6 +55,9 @@ class RegisteredTool:
     execute: Callable[[EmptyArgs], Awaitable[ToolAdapterResult]]
     observe: Callable[[], Awaitable[ToolEvidence]]
     timeout_seconds: float = 3
+    input_schema: type[StrictModel] = EmptyArgs
+    output_schema: type[StrictModel] = VersionResult
+    enabled: bool = True
 
     def needs_approval(self, action: Action) -> bool:
         return self.risk != "read_only" or action.ask_first

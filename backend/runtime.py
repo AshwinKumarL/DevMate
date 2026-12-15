@@ -25,7 +25,10 @@ class Task:
     id: str = field(default_factory=lambda: str(uuid4()))
     status: TaskStatus = TaskStatus.PLANNING
     reply: str = "Planning"
+    result_kind: str | None = None
     action: Action | None = None
+    actions: tuple[Action, ...] = ()
+    approval_binding: str | None = None
     approval: str | None = None
     expires: float = 0
     worker: asyncio.Task | None = None
@@ -45,11 +48,11 @@ class Steps(TypedDict, total=False):
 
 def workflow(tool: RegisteredTool):
     async def execute(state):
-        args = EmptyArgs.model_validate(state["args"])
+        args = tool.input_schema.model_validate(state["args"])
         envelope = ToolAdapterResult.model_validate(await tool.execute(args))
         if envelope.tool_name != tool.name or envelope.status != ToolExecutionStatus.SUCCESS:
             raise ValueError("tool_failed")
-        result = VersionResult.model_validate(envelope.output)
+        result = tool.output_schema.model_validate(envelope.output)
         return {"output": result.version}
 
     async def observe(state):
@@ -73,7 +76,10 @@ def workflow(tool: RegisteredTool):
 
 
 class Runtime:
-    def __init__(self, provider: Provider | None = None, tool: RegisteredTool = VERSION_TOOL):
+    def __init__(self, provider: Provider | None = None, tool: RegisteredTool = VERSION_TOOL,
+                 conversation_provider=None):
+        self.conversation_provider = conversation_provider
+        self.audit = []
         self.provider = provider or DeterministicPlanner()
         self.registry = {tool.name: tool}
         self.graphs = {tool.name: workflow(tool)}
@@ -95,6 +101,9 @@ class Runtime:
         event = AgentEvent(event_type=kind, task_id=task.id, message=task.reply, payload=payload)
         log.info(json.dumps({"task_id": task.id, "event": event.event_type.value, "status": task.status.value,
                              "code": payload.get("code"), "tool": payload.get("tool")}))
+        self.audit.append({"task_id": task.id, "event": event.event_type.value,
+                           "tool": payload.get("tool"), "code": payload.get("code")})
+        self.audit[:] = self.audit[-4096:]
         for queue in self.listeners:
             if queue.full():
                 queue.get_nowait()
@@ -134,45 +143,102 @@ class Runtime:
             self.history.popitem(last=False)
         self.event(task, "task_started")
         try:
-            action = Action.model_validate(self.provider.plan(request.message))
-            tool = self.registry[action.name]
-        except (ValueError, KeyError):
-            self.fail(task, "unsupported_plan")
+            if self.conversation_provider is not None and reservation_owner is not None:
+                # Explicit P1 compatibility capability, never used to answer arbitrary questions.
+                import os
+                p1 = request.message.strip().casefold().rstrip("?.")
+                if not os.environ.get("DEVMATE_LLM_MODEL") and p1 in {"python version", "confirm python version"}:
+                    actions = [self.provider.plan(request.message)]
+                else:
+                    async with asyncio.timeout(32):
+                        task.worker = asyncio.create_task(self.conversation_provider.interpret(
+                            request.message, request.conversation_id or "default", self.registry))
+                        turn = await task.worker
+                    if not turn.actions:
+                        task.reply = turn.reply
+                        task.result_kind = "conversation"
+                        task.status = TaskStatus.COMPLETED
+                        self.event(task, "task_completed", result_kind="conversation")
+                        self.remember(task)
+                        return task.response()
+                    actions = turn.actions
+            else:
+                actions = [self.provider.plan(request.message)]
+            if not 1 <= len(actions) <= 4:
+                raise ValueError("plan_limit")
+            validated = []
+            for proposal in actions:
+                action = Action.model_validate(proposal)
+                tool = self.registry[action.name]
+                if not tool.enabled:
+                    raise ValueError("tool_disabled")
+                tool.input_schema.model_validate(action.arguments.model_dump())
+                validated.append(action)
+            task.actions = tuple(validated)
+            task.action = task.actions[0]
+        except asyncio.CancelledError:
+            self.cancel(task)
+            raise
+        except TimeoutError:
+            self.fail(task, "llm_timeout")
+            return task.response()
+        except (ValueError, KeyError) as exc:
+            code = str(exc)
+            self.fail(task, code if code.startswith("llm_") else "unsupported_plan")
             return task.response()
         except Exception:
             self.fail(task, "planner_failed")
             return task.response()
-        task.action = action
-        self.event(task, "plan_created", tool=action.name)
-        if tool.needs_approval(action):
+        self.event(task, "plan_created", tool=task.action.name)
+        if any(self.registry[a.name].needs_approval(a) for a in task.actions):
             task.status = TaskStatus.AWAITING_APPROVAL
             task.approval = secrets.token_urlsafe(32)
+            task.approval_binding = self.binding(task)
             task.expires = monotonic() + 120
-            task.reply = f"Allow {tool.name}?"
+            task.reply = "Allow " + "; ".join(a.name + " " + a.arguments.model_dump_json() for a in task.actions) + "?"
             self.event(task, "approval_required")
         else:
             await self.run(task)
         return task.response()
 
+    @staticmethod
+    def binding(task):
+        return json.dumps([a.model_dump() for a in task.actions], sort_keys=True)
+
+    def remember(self, task):
+        if self.conversation_provider and hasattr(self.conversation_provider, "remember"):
+            self.conversation_provider.remember(task.request.conversation_id or "default",
+                                                task.request.message, task.reply)
+
+
     async def run(self, task):
         tool = self.registry[task.action.name]
         task.status = TaskStatus.EXECUTING
         task.reply = f"Executing {tool.name}"
-        self.event(task, "tool_started", tool=tool.name)
 
         async def work():
             try:
-                async with asyncio.timeout(tool.timeout_seconds):
-                    async for update in self.graphs[tool.name].astream(
-                        {"args": task.action.arguments.model_dump()}, stream_mode="updates"
-                    ):
-                        if "execute" in update:
-                            self.event(task, "tool_completed", tool=tool.name)
-                        if "verify" in update:
-                            version = update["verify"]["output"]
-                task.reply = f"Verified Python {version}"
+                async with asyncio.timeout(sum(self.registry[a.name].timeout_seconds for a in (task.actions or (task.action,)))):
+                    results = []
+                    for action in task.actions or (task.action,):
+                        tool = self.registry[action.name]
+                        if not tool.enabled:
+                            raise ValueError("tool_disabled")
+                        self.event(task, "tool_started", tool=tool.name)
+                        async with asyncio.timeout(tool.timeout_seconds):
+                            async for update in self.graphs[tool.name].astream(
+                                {"args": action.arguments.model_dump()}, stream_mode="updates"
+                            ):
+                                if "execute" in update:
+                                    self.event(task, "tool_completed", tool=tool.name)
+                                if "verify" in update:
+                                    version = update["verify"]["output"]
+                        results.append(f"Verified Python {version}")
+                task.reply = "; ".join(results)
+                task.result_kind = "verified_tool"
                 task.status = TaskStatus.COMPLETED
                 self.event(task, "task_completed", tool=tool.name, observed_version=version)
+                self.remember(task)
             except asyncio.CancelledError:
                 if task.status != TaskStatus.CANCELLED:
                     raise
@@ -206,6 +272,9 @@ class Runtime:
         task = self.active(request.task_id)
         if not task.approval or not secrets.compare_digest(task.approval.encode(), request.approval_id.encode()):
             raise HTTPException(409, "stale_approval")
+        if task.approval_binding != self.binding(task):
+            self.fail(task, "approval_action_changed")
+            raise HTTPException(409, "approval_action_changed")
         task.approval = None
         if request.approved:
             await self.run(task)

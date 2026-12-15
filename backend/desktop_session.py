@@ -10,12 +10,14 @@ import sys
 import tempfile
 
 import uvicorn
+from dotenv import load_dotenv
 from backend.local_api import create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 async def launch(smoke: bool):
+    load_dotenv(ROOT / ".env", override=False, encoding="utf-8-sig")
     electron = ROOT / "desktop/node_modules/electron/dist/electron.exe"
     if not all(p.is_file() for p in (electron, ROOT / "desktop/dist/index.html", ROOT / "desktop/dist-electron/main.js")):
         raise SystemExit("Install desktop dependencies and run npm run build first.")
