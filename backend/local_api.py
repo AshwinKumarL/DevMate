@@ -22,6 +22,8 @@ from backend.runtime_v2 import RuntimeV2
 
 
 def create_app(token: str, runtime: Runtime | None = None):
+    from backend.log_safety import install_ticket_redaction
+    install_ticket_redaction()
     if len(token) < 32:
         raise ValueError("A per-session credential is required")
     expected = ("Bearer " + token).encode()
@@ -34,7 +36,8 @@ def create_app(token: str, runtime: Runtime | None = None):
         if not authorized(connection):
             raise HTTPException(401, "unauthorized")
 
-    runtime = runtime or Runtime()
+    from backend.llm import ConversationProvider
+    runtime = runtime or Runtime(conversation_provider=ConversationProvider())
     runtime_v2 = RuntimeV2(runtime)
     app = FastAPI(openapi_url=None)
     app.state.runtime = runtime

@@ -1,0 +1,14 @@
+{
+  "schema_version": "2.0",
+  "runtime_session_id": "session-example",
+  "request_id": "req-verified_tool",
+  "task_id": "task-verified_tool",
+  "conversation_id": "devmate",
+  "status": "completed",
+  "revision": 5,
+  "current_step": "Verified Python 3.12.10",
+  "reply": "Verified Python 3.12.10",
+  "error_code": null,
+  "approval": null,
+  "result_kind": "verified_tool"
+}
