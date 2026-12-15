@@ -57,7 +57,9 @@ class ConversationProvider:
         def require_properties(node):
             if isinstance(node, dict):
                 if node.get("type") == "object":
-                    node["required"] = list(node.get("properties", {}))
+                    properties = node.get("properties", {})
+                    if properties:
+                        node["required"] = list(properties)
                 for value in node.values():
                     require_properties(value)
             elif isinstance(node, list):
