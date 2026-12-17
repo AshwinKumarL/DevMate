@@ -1,4 +1,5 @@
 """The P1 allowlist, typed plans, adapter and independent observation."""
+import json
 import platform
 import sys
 from dataclasses import dataclass
@@ -53,7 +54,7 @@ class RegisteredTool:
     name: str
     risk: Literal["read_only", "approval_required"]
     execute: Callable[[StrictModel], Awaitable[ToolAdapterResult]]
-    observe: Callable[[], Awaitable[ToolEvidence]]
+    observe: Callable[[], Awaitable[ToolEvidence]] | None
     timeout_seconds: float = 3
     input_schema: type[StrictModel] = EmptyArgs
     output_schema: type[StrictModel] = VersionResult
@@ -91,3 +92,16 @@ OPERATING_SYSTEM_TOOL = RegisteredTool(
     "runtime.operating_system", "read_only", read_operating_system, observe_operating_system,
     output_schema=OperatingSystemResult, verify=verify_operating_system,
 )
+
+
+class AdapterOutput(StrictModel):
+    data: dict[str, JsonValue]
+
+
+def verify_adapter_observation(output: AdapterOutput, evidence: ToolEvidence) -> str:
+    if not evidence.method.strip() or not (
+        evidence.details or evidence.observed_text or evidence.window_title
+        or evidence.screenshot_path or evidence.accessible_controls
+    ):
+        raise ValueError("verification_failed")
+    return evidence.details or evidence.observed_text or json.dumps(output.data, ensure_ascii=False)

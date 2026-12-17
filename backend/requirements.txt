@@ -13,3 +13,7 @@ pillow>=10.4.0
 
 # M03 bounded agent workflow
 langgraph>=1,<2
+
+# M06 productivity adapters imported by the local runtime
+python-docx>=1,<2
+psutil>=6,<8

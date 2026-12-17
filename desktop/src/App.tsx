@@ -24,6 +24,31 @@ import {
   type TerminalPage,
 } from "./components/terminal/TerminalPrimitives";
 
+type VoiceState = "idle" | "listening" | "processing" | "speaking" | "error";
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  0: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
 export interface ChatEntry {
   id: string;
   role: "user" | "assistant" | "system";
@@ -79,7 +104,12 @@ export function App() {
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [petProfile, setPetProfile] = useState<LocalPetProfile>(DEFAULT_PET_PROFILE);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceState>("idle");
+  const [speakReplies, setSpeakReplies] = useState(false);
+  const [miniMode, setMiniMode] = useState(false);
+  const [miniCollapsed, setMiniCollapsed] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const streamRef = useRef<V2EventStream | null>(null);
   const activeTaskRef = useRef<string | null>(null);
   const activeRevisionRef = useRef(0);
@@ -152,10 +182,34 @@ export function App() {
     };
     const next = statusByEvent[event.event_type];
     if (next) setStatus(next);
-    if (event.event_type === "task_completed") {
+    if (event.event_type === "approval_required") {
+      const approvalId = typeof event.payload.approval_id === "string" ? event.payload.approval_id : "";
+      const summary = typeof event.payload.approval_summary === "string"
+        ? event.payload.approval_summary
+        : event.message || "Review the action before approving.";
+      const expiresAt = typeof event.payload.expires_at === "string" ? event.payload.expires_at : "";
+      if (approvalId) {
+        setPendingApproval({ approvalId, summary, expiresAt });
+        setNotification("Action requires your approval.");
+      }
+    } else if (event.event_type === "approval_accepted") {
+      setPendingApproval(null);
+    } else if (event.event_type === "task_completed") {
       appendTerminalMessage(event.task_id, "assistant", event.message);
       setPendingApproval(null);
       setNotification("Task completed after verification.");
+      if (speakReplies && typeof window !== "undefined" && "speechSynthesis" in window && event.message) {
+        try {
+          window.speechSynthesis.cancel();
+          const utterance = new SpeechSynthesisUtterance(event.message);
+          setVoiceState("speaking");
+          utterance.onend = () => setVoiceState("idle");
+          utterance.onerror = () => setVoiceState("idle");
+          window.speechSynthesis.speak(utterance);
+        } catch {
+          setVoiceState("idle");
+        }
+      }
     } else if (event.event_type === "task_failed") {
       const code = typeof event.payload.code === "string" ? event.payload.code : "runtime_error";
       appendTerminalMessage(event.task_id, "system", `Task failed: ${code}`);
@@ -340,9 +394,7 @@ export function App() {
     return mode;
   }
 
-  async function handleSend(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const trimmed = input.trim();
+  async function submitRequest(trimmed: string, source: "main_chat" | "voice" = "main_chat") {
     if (!trimmed || isSubmitting) return;
 
     setErrorMsg(null);
@@ -366,7 +418,7 @@ export function App() {
           request_id: requestId,
           message: trimmed,
           conversation_id: conversationId,
-          source: "main_chat",
+          source,
         });
         runtimeSessionRef.current = receipt.runtime_session_id;
         activeTaskRef.current = receipt.task_id;
@@ -384,7 +436,7 @@ export function App() {
           request_id: requestId,
           message: trimmed,
           conversation_id: conversationId,
-          source: "main_chat",
+          source,
         });
         setApiConnected(true);
         activeTaskRef.current = response.task_id;
@@ -418,6 +470,64 @@ export function App() {
       setErrorMsg(error instanceof Error ? error.message : "Failed to reach the local agent API.");
     } finally {
       setIsSubmitting(false);
+    }
+  }
+
+  async function handleSend(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await submitRequest(input.trim(), "main_chat");
+  }
+
+  function handleVoiceToggle() {
+    if (voiceState === "listening") {
+      recognitionRef.current?.stop();
+      setVoiceState("idle");
+      return;
+    }
+    if (voiceState === "speaking" && typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      setVoiceState("idle");
+      return;
+    }
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    };
+    const RecognitionCtor = win.SpeechRecognition ?? win.webkitSpeechRecognition;
+    if (!RecognitionCtor) {
+      setVoiceState("error");
+      setErrorMsg("Voice recognition is unavailable in this runtime.");
+      return;
+    }
+    try {
+      const rec = new RecognitionCtor();
+      recognitionRef.current = rec;
+      rec.lang = "en-US";
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      setErrorMsg(null);
+      setVoiceState("listening");
+      rec.onresult = (event) => {
+        const transcript = event.results?.[0]?.[0]?.transcript?.trim() ?? "";
+        if (!transcript) {
+          setVoiceState("error");
+          setErrorMsg("No speech was recognized.");
+          return;
+        }
+        setVoiceState("processing");
+        void submitRequest(transcript, "voice").finally(() => setVoiceState("idle"));
+      };
+      rec.onerror = (event) => {
+        setVoiceState("error");
+        setErrorMsg(`Voice input failed: ${event.error || "microphone_unavailable"}`);
+      };
+      rec.onend = () => {
+        setVoiceState((current) => (current === "listening" ? "idle" : current));
+      };
+      rec.start();
+    } catch {
+      setVoiceState("error");
+      setErrorMsg("Could not start microphone voice capture.");
     }
   }
 
@@ -527,8 +637,73 @@ export function App() {
     setPrivateChat(isPrivate);
   }
 
+  function handleMiniModeToggle(enabled: boolean) {
+    setMiniMode(enabled);
+    setMiniCollapsed(false);
+    const bridge = (window as unknown as {
+      devmateBridge?: { setMiniMode?: (flag: boolean) => Promise<boolean> };
+    }).devmateBridge;
+    void bridge?.setMiniMode?.(enabled);
+  }
+
   return (
     <div className="app-root">
+      {miniMode ? (
+        <section className="mini-chat-shell" aria-label="DevMate mini-chat" style={{ padding: "12px", maxWidth: "420px", margin: "0 auto" }}>
+          <TerminalPanel title="DevMate Mini">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: miniCollapsed ? 0 : "8px" }}>
+              <TerminalBadge tone={status === "awaiting_approval" || status === "failed" ? "amber" : "green"}>
+                {formatStatus(status)}
+              </TerminalBadge>
+              <div style={{ display: "flex", gap: "6px" }}>
+                <TerminalButton variant="quiet" onClick={() => setMiniCollapsed((c) => !c)}>
+                  {miniCollapsed ? "Expand" : "Collapse"}
+                </TerminalButton>
+                <TerminalButton variant="quiet" onClick={() => handleMiniModeToggle(false)}>
+                  Full UI
+                </TerminalButton>
+              </div>
+            </div>
+            {!miniCollapsed && (
+              <>
+                {errorMsg && <div role="alert" className="dashboard-alert dashboard-alert--error">{errorMsg}</div>}
+                {pendingApproval && (
+                  <div className="approval-panel" style={{ marginBottom: "8px" }}>
+                    <div className="approval-summary">{pendingApproval.summary}</div>
+                    <div className="approval-actions">
+                      <TerminalButton onClick={() => handleDecision(true)} disabled={approvalBusy || isCancelling}>Approve</TerminalButton>
+                      <TerminalButton variant="danger" onClick={() => handleDecision(false)} disabled={approvalBusy || isCancelling}>Deny</TerminalButton>
+                    </div>
+                  </div>
+                )}
+                <div className="chat-log" style={{ maxHeight: "220px", overflowY: "auto", marginBottom: "8px" }}>
+                  {messages.slice(-6).map((message) => (
+                    <div key={message.id} className={`chat-entry chat-entry--${message.role}`}>
+                      <span className="chat-entry-label">{message.role === "user" ? "you" : message.role === "assistant" ? petProfile.name : "system"}</span>
+                      <span className="chat-entry-content">{message.content}</span>
+                    </div>
+                  ))}
+                </div>
+                <form onSubmit={handleSend} className="composer" aria-label="Mini message composer">
+                  <input
+                    ref={inputRef}
+                    value={input}
+                    onChange={(event) => setInput(event.target.value)}
+                    placeholder="Ask DevMate..."
+                    aria-label="Ask DevMate in mini mode"
+                    className="terminal-input"
+                    disabled={isSubmitting}
+                  />
+                  <TerminalButton type="button" variant="quiet" aria-label="Voice input" onClick={handleVoiceToggle} disabled={isSubmitting}>
+                    {voiceState === "listening" ? "Listening…" : "Voice"}
+                  </TerminalButton>
+                  <TerminalButton type="submit" disabled={!input.trim() || isSubmitting}>Send</TerminalButton>
+                </form>
+              </>
+            )}
+          </TerminalPanel>
+        </section>
+      ) : (
       <TerminalWindow
         currentPage={view}
         connectionTone={connectionTone}
@@ -586,8 +761,13 @@ export function App() {
             petProfile={petProfile}
             settingsOpen={settingsOpen}
             apiMode={apiMode}
+            voiceState={voiceState}
+            speakReplies={speakReplies}
             onInput={setInput}
             onSend={handleSend}
+            onVoiceToggle={handleVoiceToggle}
+            onToggleSpeakReplies={() => setSpeakReplies((prev) => !prev)}
+            onMiniMode={() => handleMiniModeToggle(true)}
             onCancel={handleCancel}
             onDecision={handleDecision}
             onDismiss={() => setNotification(null)}
@@ -601,6 +781,7 @@ export function App() {
           </>
         )}
       </TerminalWindow>
+      )}
     </div>
   );
 }
@@ -626,8 +807,13 @@ interface DashboardProps {
   petProfile: LocalPetProfile;
   settingsOpen: boolean;
   apiMode: ApiMode;
+  voiceState: VoiceState;
+  speakReplies: boolean;
   onInput: (value: string) => void;
   onSend: (event: React.FormEvent<HTMLFormElement>) => void;
+  onVoiceToggle: () => void;
+  onToggleSpeakReplies: () => void;
+  onMiniMode: () => void;
   onCancel: () => void;
   onDecision: (approved: boolean) => void;
   onDismiss: () => void;
@@ -641,8 +827,8 @@ function Dashboard(props: DashboardProps) {
     input, inputRef, messages, status, activeTaskId, currentStep, activeRevision,
     pendingApproval, lastEvent, errorMsg, apiConnected, v2Connection, notification,
     isSubmitting, isCancelling, approvalBusy, canCancel, petProfile, settingsOpen,
-    apiMode, onInput, onSend, onCancel, onDecision, onDismiss, onToggleSettings,
-    onCloseSettings, onSavePet,
+    apiMode, voiceState, speakReplies, onInput, onSend, onVoiceToggle, onToggleSpeakReplies,
+    onMiniMode, onCancel, onDecision, onDismiss, onToggleSettings, onCloseSettings, onSavePet,
   } = props;
   const connectionTone: ConnectionTone = apiConnected === true ? "online" : apiConnected === false ? "offline" : "unknown";
   const lifecycle: Array<{ status: TaskStatus; label: string }> = [
@@ -683,6 +869,7 @@ function Dashboard(props: DashboardProps) {
             <h1 className="dashboard-title">LOCAL ASSISTANT SESSION</h1>
           </div>
           <div className="dashboard-tools">
+            <TerminalButton variant="quiet" onClick={onMiniMode}>Mini mode</TerminalButton>
             {activeTaskId && <TerminalBadge tone="dim">rev {activeRevision}</TerminalBadge>}
             <TerminalBadge tone={status === "awaiting_approval" ? "amber" : status === "failed" ? "amber" : "green"}>
               {formatStatus(status)}
@@ -780,6 +967,23 @@ function Dashboard(props: DashboardProps) {
               />
               {!input && <span className="terminal-cursor" aria-hidden="true">▋</span>}
             </div>
+            <TerminalButton
+              type="button"
+              variant="quiet"
+              aria-label="Voice input"
+              onClick={onVoiceToggle}
+              disabled={isSubmitting}
+            >
+              {voiceState === "listening" ? "Listening…" : voiceState === "processing" ? "Processing…" : "Voice"}
+            </TerminalButton>
+            <TerminalButton
+              type="button"
+              variant="quiet"
+              aria-label="Toggle spoken replies"
+              onClick={onToggleSpeakReplies}
+            >
+              {speakReplies ? "TTS: ON" : "TTS: OFF"}
+            </TerminalButton>
             <TerminalButton type="submit" disabled={!input.trim() || isSubmitting}>
               {isSubmitting ? "Submitting…" : "Send"}
             </TerminalButton>

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, session } from "electron";
+import { app, BrowserWindow, ipcMain, screen, session, type Rectangle } from "electron";
 import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
@@ -7,6 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 let mainWindow: BrowserWindow | null = null;
+let normalBounds: Rectangle | null = null;
 let backendProcess: ChildProcess | null = null;
 let isQuitting = false;
 let packagedSessionToken: string | null = null;
@@ -160,6 +161,30 @@ function createMainWindow(): void {
 
 // Keep the renderer bridge narrow; never expose the bearer credential.
 ipcMain.handle("devmate:get-app-version", () => app.getVersion());
+ipcMain.handle("devmate:set-mini-mode", (_event, enabled: unknown) => {
+  if (!mainWindow || typeof enabled !== "boolean") return false;
+  if (enabled) {
+    if (!mainWindow.isMaximized()) normalBounds = mainWindow.getBounds();
+    else mainWindow.unmaximize();
+    const area = screen.getPrimaryDisplay().workArea;
+    const width = 390;
+    const height = 480;
+    mainWindow.setMinimumSize(340, 120);
+    mainWindow.setBounds({
+      x: Math.max(area.x, area.x + area.width - width - 16),
+      y: Math.max(area.y, area.y + area.height - height - 16),
+      width,
+      height,
+    });
+    mainWindow.setAlwaysOnTop(true, "floating");
+  } else {
+    mainWindow.setAlwaysOnTop(false);
+    mainWindow.setMinimumSize(640, 480);
+    if (normalBounds) mainWindow.setBounds(normalBounds);
+    else mainWindow.setSize(1120, 780);
+  }
+  return enabled;
+});
 
 app.whenReady().then(async () => {
   const token = await ensureBackendRunningInPackagedMode();
@@ -173,6 +198,7 @@ app.whenReady().then(async () => {
 app.on("before-quit", () => {
   isQuitting = true;
   ipcMain.removeHandler("devmate:get-app-version");
+  ipcMain.removeHandler("devmate:set-mini-mode");
   stopManagedBackend();
 });
 

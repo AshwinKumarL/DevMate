@@ -55,9 +55,14 @@ def workflow(tool: RegisteredTool):
         if envelope.tool_name != tool.name or envelope.status != ToolExecutionStatus.SUCCESS:
             raise ValueError("tool_failed")
         result = tool.output_schema.model_validate(envelope.output)
-        return {"output": result.model_dump()}
+        evidence = envelope.evidence if tool.observe is None else None
+        return {"output": result.model_dump(), "evidence": evidence.model_dump() if evidence else {}}
 
     async def observe(state):
+        if tool.observe is None:
+            if not state["evidence"]:
+                raise ValueError("verification_failed")
+            return {"evidence": state["evidence"]}
         evidence = ToolEvidence.model_validate(await tool.observe())
         return {"evidence": evidence.model_dump()}
 
@@ -65,7 +70,10 @@ def workflow(tool: RegisteredTool):
         output = tool.output_schema.model_validate(state["output"])
         evidence = ToolEvidence.model_validate(state["evidence"])
         if tool.verify:
-            return {"verified_reply": tool.verify(output, evidence)}
+            reply = tool.verify(output, evidence)
+            if tool.observe is None:
+                reply = f"{tool.name}: {reply}"
+            return {"verified_reply": reply[:1800]}
         if not isinstance(output, VersionResult) or output.version != evidence.observed_text:
             raise ValueError("verification_failed")
         return {"verified_reply": f"Verified Python {output.version}"}
@@ -88,6 +96,9 @@ class Runtime:
         self.audit = []
         self.provider = provider or DeterministicPlanner()
         tools = (tool, *additional_tools)
+        if tool is VERSION_TOOL:
+            from backend.runtime_m05 import build_m05_tools
+            tools += tuple(build_m05_tools())
         self.registry = {entry.name: entry for entry in tools}
         if len(self.registry) != len(tools):
             raise ValueError("duplicate_tool_name")
@@ -224,6 +235,9 @@ class Runtime:
         return json.dumps([a.model_dump() for a in task.actions], sort_keys=True)
 
     def remember(self, task):
+        if any(self.registry[action.name].observe is None for action in task.actions):
+            # Keep local file, window and email observations out of hosted context.
+            return
         if self.conversation_provider and hasattr(self.conversation_provider, "remember"):
             self.conversation_provider.remember(task.request.conversation_id or "default",
                                                 task.request.message, task.reply)
@@ -259,7 +273,7 @@ class Runtime:
                                         payload.pop("observed_version", None)
                 if len(results) != len(task.actions or (task.action,)):
                     raise ValueError("verification_failed")
-                task.reply = "; ".join(results)
+                task.reply = "; ".join(results)[:1800]
                 task.result_kind = "verified_tool"
                 task.status = TaskStatus.COMPLETED
                 self.event(task, "task_completed", tool=tool.name, **payload)
