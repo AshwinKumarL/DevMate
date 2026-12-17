@@ -1,10 +1,12 @@
 """Deterministic mocked unit tests for M05-A window_manager.py."""
 
 from backend.tools.computer.window_manager import (
+    _resolve_executable,
     close_window,
     focus_window,
     get_active_window,
     launch_application,
+    launch_named_notepad,
     list_open_windows,
     maximize_window,
     minimize_window,
@@ -214,3 +216,61 @@ def test_launch_application_verifies_window_appears_and_handles_timeout() -> Non
     )
     assert timed_out.status == ToolExecutionStatus.ERROR
     assert timed_out.error_code == "launch_verification_timeout"
+
+
+def test_resolve_executable_handles_chrome_and_vscode_aliases(monkeypatch, tmp_path) -> None:
+    fake_chrome = tmp_path / "chrome.exe"
+    fake_chrome.write_text("", encoding="utf-8")
+    fake_code = tmp_path / "Code.exe"
+    fake_code.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr("backend.tools.computer.window_manager.shutil.which", lambda name: {
+        "chrome.exe": str(fake_chrome),
+        "Code.exe": str(fake_code),
+    }.get(name))
+    monkeypatch.setattr("backend.tools.computer.window_manager._lookup_app_paths", lambda _name: None)
+    monkeypatch.setattr("backend.tools.computer.window_manager.os.path.expandvars", lambda p: str(tmp_path / "missing" / "bin.exe"))
+
+    resolved_chrome, chrome_hint = _resolve_executable("Google Chrome")
+    assert resolved_chrome == str(fake_chrome)
+    assert chrome_hint == "Chrome"
+
+    resolved_code, code_hint = _resolve_executable("vscode")
+    assert resolved_code == str(fake_code)
+    assert code_hint == "Visual Studio Code"
+
+
+def test_launch_named_notepad_creates_file_and_rejects_traversal(tmp_path) -> None:
+    bad = launch_named_notepad("../escape", base_dir=tmp_path)
+    assert bad.status == ToolExecutionStatus.ERROR
+    assert bad.error_code == "invalid_document_name"
+
+    desktop = _MockDesktop([])
+
+    class _FakeProc:
+        pid = 555
+
+        def poll(self):
+            return None
+
+    seen_cmds: list[list[str]] = []
+
+    def _popen_notepad(cmd, shell=False):
+        assert shell is False
+        seen_cmds.append(cmd)
+        desktop.items.append(_MockWindow("Testing_Agent_DevMate.txt - Notepad", pid=888, handle=12))
+        return _FakeProc()
+
+    res = launch_named_notepad(
+        "Testing_Agent_DevMate",
+        base_dir=tmp_path,
+        timeout_seconds=0.5,
+        desktop=desktop,
+        popen_fn=_popen_notepad,
+        sleep_fn=lambda _t: None,
+    )
+    expected_file = (tmp_path / "Testing_Agent_DevMate.txt").resolve()
+    assert res.status == ToolExecutionStatus.SUCCESS
+    assert expected_file.is_file()
+    assert res.output["document_path"] == str(expected_file)
+    assert seen_cmds == [["notepad", str(expected_file)]]

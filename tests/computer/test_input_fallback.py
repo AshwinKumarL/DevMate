@@ -92,3 +92,25 @@ def test_type_key_scroll_and_hotkey_require_verification() -> None:
     assert press_key_fallback("enter", backend=api).status == ToolExecutionStatus.SUCCESS
     assert hotkey_fallback(["ctrl", "c"], backend=api).status == ToolExecutionStatus.SUCCESS
     assert hotkey_fallback(["unknown_key"], backend=api).error_code == "unsupported_key"
+
+
+def test_move_and_click_allow_small_dpi_rounding_tolerance_and_reject_large_drift() -> None:
+    class _DpiBackend(_MockFallbackBackend):
+        def __init__(self, drift: int) -> None:
+            super().__init__()
+            self.drift = drift
+
+        def set_cursor_pos(self, x: int, y: int) -> bool:
+            self.pos = (x + self.drift, y)
+            return True
+
+        def mouse_click(self, x: int, y: int, button: str = "left", double: bool = False) -> None:
+            self.pos = (x + self.drift, y)
+
+    within = _DpiBackend(drift=5)
+    assert move_mouse(200, 430, backend=within).status == ToolExecutionStatus.SUCCESS
+    assert click_mouse(200, 430, backend=within).status == ToolExecutionStatus.SUCCESS
+
+    outside = _DpiBackend(drift=15)
+    assert move_mouse(200, 430, backend=outside).error_code == "verification_failed"
+    assert click_mouse(200, 430, backend=outside).error_code == "verification_failed"

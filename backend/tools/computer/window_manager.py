@@ -7,9 +7,14 @@ and reports unsupported/locked Windows sessions honestly.
 from __future__ import annotations
 
 import ctypes
+import os
+from pathlib import Path
+import shutil
 import subprocess
+import tempfile
 import time
 from typing import Any, Callable
+import winreg
 
 from pywinauto import Desktop
 
@@ -165,6 +170,119 @@ def get_active_window(desktop: Any | None = None) -> ToolAdapterResult:
     )
 
 
+_APP_ALIASES: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
+    "chrome": (
+        ("chrome.exe", "chrome"),
+        (
+            r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+            r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+            r"%LocalAppData%\Google\Chrome\Application\chrome.exe",
+        ),
+        "Chrome",
+    ),
+    "google chrome": (
+        ("chrome.exe", "chrome"),
+        (
+            r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+            r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+            r"%LocalAppData%\Google\Chrome\Application\chrome.exe",
+        ),
+        "Chrome",
+    ),
+    "google-chrome": (
+        ("chrome.exe", "chrome"),
+        (
+            r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+            r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+            r"%LocalAppData%\Google\Chrome\Application\chrome.exe",
+        ),
+        "Chrome",
+    ),
+    "vscode": (
+        ("Code.exe", "code.cmd", "code"),
+        (
+            r"%LocalAppData%\Programs\Microsoft VS Code\Code.exe",
+            r"%ProgramFiles%\Microsoft VS Code\Code.exe",
+            r"%ProgramFiles(x86)%\Microsoft VS Code\Code.exe",
+        ),
+        "Visual Studio Code",
+    ),
+    "vs code": (
+        ("Code.exe", "code.cmd", "code"),
+        (
+            r"%LocalAppData%\Programs\Microsoft VS Code\Code.exe",
+            r"%ProgramFiles%\Microsoft VS Code\Code.exe",
+            r"%ProgramFiles(x86)%\Microsoft VS Code\Code.exe",
+        ),
+        "Visual Studio Code",
+    ),
+    "visual studio code": (
+        ("Code.exe", "code.cmd", "code"),
+        (
+            r"%LocalAppData%\Programs\Microsoft VS Code\Code.exe",
+            r"%ProgramFiles%\Microsoft VS Code\Code.exe",
+            r"%ProgramFiles(x86)%\Microsoft VS Code\Code.exe",
+        ),
+        "Visual Studio Code",
+    ),
+    "code": (
+        ("Code.exe", "code.cmd", "code"),
+        (
+            r"%LocalAppData%\Programs\Microsoft VS Code\Code.exe",
+            r"%ProgramFiles%\Microsoft VS Code\Code.exe",
+            r"%ProgramFiles(x86)%\Microsoft VS Code\Code.exe",
+        ),
+        "Visual Studio Code",
+    ),
+}
+
+
+def _lookup_app_paths(exe_name: str) -> str | None:
+    """Look up a registered Windows App Paths executable without using a shell."""
+    candidates = [exe_name] if exe_name.lower().endswith(".exe") else [f"{exe_name}.exe", exe_name]
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for candidate in candidates:
+            subkey = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{candidate}"
+            try:
+                with winreg.OpenKey(root, subkey) as key:
+                    value, _ = winreg.QueryValueEx(key, "")
+                    if isinstance(value, str) and value.strip():
+                        expanded = os.path.expandvars(value.strip().strip('"'))
+                        if Path(expanded).is_file():
+                            return expanded
+            except OSError:
+                continue
+    return None
+
+
+def _resolve_executable(executable: str) -> tuple[str, str | None]:
+    """Resolve common Windows app aliases/App Paths to an executable path and window title hint."""
+    raw = executable.strip()
+    if os.path.sep in raw or "/" in raw or Path(raw).is_file():
+        return raw, None
+
+    normalized = raw.lower()
+    alias = _APP_ALIASES.get(normalized) or _APP_ALIASES.get(normalized.removesuffix(".exe"))
+    if alias is not None:
+        names, install_paths, title_hint = alias
+        for template in install_paths:
+            expanded = os.path.expandvars(template)
+            if Path(expanded).is_file():
+                return expanded, title_hint
+        for name in names:
+            if found := shutil.which(name):
+                return found, title_hint
+            if reg_path := _lookup_app_paths(name):
+                return reg_path, title_hint
+        return names[0], title_hint
+
+    if found := shutil.which(raw):
+        return found, None
+    if reg_path := _lookup_app_paths(raw):
+        return reg_path, None
+    return raw, None
+
+
 def launch_application(
     executable: str,
     args: list[str] | None = None,
@@ -185,9 +303,16 @@ def launch_application(
         )
 
     launcher = popen_fn or subprocess.Popen
-    cmd = [executable.strip(), *(args or [])]
+    resolved_exe, title_hint = _resolve_executable(executable) if popen_fn is None else (executable.strip(), None)
+    cmd = [resolved_exe, *(args or [])]
+    uia = _get_desktop(desktop)
+    initial_handles = {_window_meta(w).get("handle") for w in _safe_windows(uia)}
     try:
-        proc = launcher(cmd, shell=False)
+        if popen_fn is None:
+            launch_env = {k: v for k, v in os.environ.items() if k != "ELECTRON_RUN_AS_NODE"}
+            proc = launcher(cmd, shell=False, env=launch_env)
+        else:
+            proc = launcher(cmd, shell=False)
     except OSError as exc:
         return ToolAdapterResult(
             tool_name="launch_application",
@@ -197,7 +322,8 @@ def launch_application(
         )
 
     pid = int(getattr(proc, "pid", 0) or 0)
-    uia = _get_desktop(desktop)
+    stem = os.path.splitext(os.path.basename(executable.strip()))[0]
+    fallback_title = title_hint or stem
     deadline = time.monotonic() + max(timeout_seconds, 0.0)
 
     while True:
@@ -210,6 +336,11 @@ def launch_application(
             )
             if matched is None and expected_title:
                 matched = _find_target_window(windows, title_contains=expected_title)
+            if matched is None and expected_title is None and fallback_title:
+                new_windows = [w for w in windows if _window_meta(w).get("handle") not in initial_handles]
+                matched = _find_target_window(new_windows, title_contains=fallback_title)
+                if matched is None and title_hint:
+                    matched = _find_target_window(windows, title_contains=title_hint)
             if matched is not None:
                 meta = _window_meta(matched)
                 return ToolAdapterResult(
@@ -247,6 +378,66 @@ def launch_application(
             details=f"Timed out verifying window for PID={pid}.",
         ),
     )
+
+
+def launch_named_notepad(
+    document_name: str,
+    base_dir: str | Path | None = None,
+    timeout_seconds: float = 5.0,
+    desktop: Any | None = None,
+    popen_fn: Callable[..., Any] | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> ToolAdapterResult:
+    """Create a safe .txt file in Documents (or base_dir) and open it in Notepad."""
+    clean = (document_name or "").strip()
+    if not clean or any(sep in clean for sep in ("/", "\\", ":")) or ".." in clean:
+        return ToolAdapterResult(
+            tool_name="launch_application",
+            status=ToolExecutionStatus.ERROR,
+            error_code="invalid_document_name",
+            error_message="Document name must be a simple filename without path separators or traversal.",
+        )
+
+    if base_dir is not None:
+        target_dir = Path(base_dir).resolve()
+    else:
+        docs_dir = Path.home() / "Documents"
+        target_dir = docs_dir if docs_dir.is_dir() else Path(tempfile.gettempdir())
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    file_name = clean if Path(clean).suffix else f"{clean}.txt"
+    doc_path = (target_dir / file_name).resolve()
+    if doc_path.parent != target_dir:
+        return ToolAdapterResult(
+            tool_name="launch_application",
+            status=ToolExecutionStatus.ERROR,
+            error_code="invalid_document_name",
+            error_message="Resolved document path escaped target directory.",
+        )
+
+    doc_path.touch(exist_ok=True)
+    if not doc_path.is_file():
+        return ToolAdapterResult(
+            tool_name="launch_application",
+            status=ToolExecutionStatus.ERROR,
+            error_code="document_creation_failed",
+            error_message=f"Could not create '{doc_path}'.",
+        )
+
+    res = launch_application(
+        executable="notepad",
+        args=[str(doc_path)],
+        expected_title=doc_path.stem,
+        timeout_seconds=timeout_seconds,
+        desktop=desktop,
+        popen_fn=popen_fn,
+        sleep_fn=sleep_fn,
+    )
+    if res.status == ToolExecutionStatus.SUCCESS:
+        res.output["document_path"] = str(doc_path)
+        if res.evidence is not None:
+            res.evidence.details = f"{res.evidence.details} Document={doc_path}"
+    return res
 
 
 def focus_window(

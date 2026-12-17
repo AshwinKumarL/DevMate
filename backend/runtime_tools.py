@@ -2,9 +2,9 @@
 import platform
 import sys
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Literal, Protocol
+from typing import Any, Awaitable, Callable, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator
 from shared.contracts.tool_contract import ToolAdapterResult, ToolEvidence, ToolExecutionStatus
 
 
@@ -16,10 +16,28 @@ class EmptyArgs(StrictModel):
     pass
 
 
+class ToolArgs(StrictModel):
+    target: StrictStr | None = None
+    text: StrictStr | None = None
+    x: StrictInt | None = None
+    y: StrictInt | None = None
+    clicks: StrictInt | None = None
+    horizontal: StrictBool | None = None
+    keys: list[StrictStr] | None = None
+    root_dir: StrictStr | None = None
+
+
 class Action(StrictModel):
     name: str
-    arguments: EmptyArgs
+    arguments: ToolArgs = Field(default_factory=ToolArgs)
     ask_first: bool = False
+
+    @field_validator("arguments", mode="before")
+    @classmethod
+    def _coerce_empty_args(cls, value: Any) -> Any:
+        if isinstance(value, EmptyArgs):
+            return ToolArgs()
+        return value
 
 
 class Provider(Protocol):

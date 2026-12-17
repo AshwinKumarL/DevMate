@@ -43,7 +43,8 @@ app.on("web-contents-created", (_, contents) => {
   }
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  await session.defaultSession.clearCache();
   session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
     const url = new URL(details.url);
     const api = (url.origin === origin || url.origin === "ws://127.0.0.1:8000") && url.pathname.startsWith("/api/");
