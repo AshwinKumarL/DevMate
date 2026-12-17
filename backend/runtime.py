@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import math
 import secrets
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -13,7 +14,7 @@ from fastapi import HTTPException
 from langgraph.graph import END, START, StateGraph
 from shared.contracts.api_models import AgentEvent, AgentEventType, AgentMessageRequest, AgentMessageResponse, TaskStatus
 from shared.contracts.tool_contract import ToolAdapterResult, ToolEvidence, ToolExecutionStatus
-from backend.runtime_tools import Action, DeterministicPlanner, EmptyArgs, Provider, RegisteredTool, VERSION_TOOL, VersionResult
+from backend.runtime_tools import Action, DeterministicPlanner, Provider, RegisteredTool, VERSION_TOOL, VersionResult
 
 log = logging.getLogger("uvicorn.error")
 TERMINAL = {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}
@@ -42,27 +43,32 @@ class Task:
 
 class Steps(TypedDict, total=False):
     args: dict
-    output: str
-    evidence: str
+    output: dict
+    evidence: dict
+    verified_reply: str
 
 
 def workflow(tool: RegisteredTool):
     async def execute(state):
-        args = tool.input_schema.model_validate(state["args"])
+        args = tool.input_schema.model_validate_json(json.dumps(state["args"]))
         envelope = ToolAdapterResult.model_validate(await tool.execute(args))
         if envelope.tool_name != tool.name or envelope.status != ToolExecutionStatus.SUCCESS:
             raise ValueError("tool_failed")
         result = tool.output_schema.model_validate(envelope.output)
-        return {"output": result.version}
+        return {"output": result.model_dump()}
 
     async def observe(state):
         evidence = ToolEvidence.model_validate(await tool.observe())
-        return {"evidence": evidence.observed_text or ""}
+        return {"evidence": evidence.model_dump()}
 
     def verify(state):
-        if not state["evidence"] or state["output"] != state["evidence"]:
+        output = tool.output_schema.model_validate(state["output"])
+        evidence = ToolEvidence.model_validate(state["evidence"])
+        if tool.verify:
+            return {"verified_reply": tool.verify(output, evidence)}
+        if not isinstance(output, VersionResult) or output.version != evidence.observed_text:
             raise ValueError("verification_failed")
-        return {"output": state["output"]}
+        return {"verified_reply": f"Verified Python {output.version}"}
 
     graph = StateGraph(Steps)
     graph.add_node("execute", execute)
@@ -77,12 +83,20 @@ def workflow(tool: RegisteredTool):
 
 class Runtime:
     def __init__(self, provider: Provider | None = None, tool: RegisteredTool = VERSION_TOOL,
-                 conversation_provider=None):
+                 conversation_provider=None, *, additional_tools: tuple[RegisteredTool, ...] = ()):
         self.conversation_provider = conversation_provider
         self.audit = []
         self.provider = provider or DeterministicPlanner()
-        self.registry = {tool.name: tool}
-        self.graphs = {tool.name: workflow(tool)}
+        tools = (tool, *additional_tools)
+        self.registry = {entry.name: entry for entry in tools}
+        if len(self.registry) != len(tools):
+            raise ValueError("duplicate_tool_name")
+        for entry in tools:
+            if not math.isfinite(entry.timeout_seconds) or entry.timeout_seconds <= 0:
+                raise ValueError("invalid_tool_timeout")
+            if entry.verify is None and (entry.name != VERSION_TOOL.name or entry.output_schema is not VersionResult):
+                raise ValueError("tool_verifier_required")
+        self.graphs = {entry.name: workflow(entry) for entry in tools}
         self.history: OrderedDict[str, Task] = OrderedDict()
         self.current: Task | None = None
         self.listeners: set[asyncio.Queue] = set()
@@ -172,9 +186,12 @@ class Runtime:
                 tool = self.registry[action.name]
                 if not tool.enabled:
                     raise ValueError("tool_disabled")
-                tool.input_schema.model_validate(action.arguments.model_dump())
-                validated.append(action)
+                args = tool.input_schema.model_validate_json(json.dumps(action.arguments))
+                validated.append(Action(name=action.name, ask_first=action.ask_first,
+                                        arguments=args.model_dump(mode="json")))
             task.actions = tuple(validated)
+            if len(self.binding(task)) > 1400:
+                raise ValueError("plan_too_large")
             task.action = task.actions[0]
         except asyncio.CancelledError:
             self.cancel(task)
@@ -195,7 +212,8 @@ class Runtime:
             task.approval = secrets.token_urlsafe(32)
             task.approval_binding = self.binding(task)
             task.expires = monotonic() + 120
-            task.reply = "Allow " + "; ".join(a.name + " " + a.arguments.model_dump_json() for a in task.actions) + "?"
+            task.reply = "Allow " + "; ".join(
+                a.name + " " + json.dumps(a.arguments, ensure_ascii=True) for a in task.actions) + "?"
             self.event(task, "approval_required")
         else:
             await self.run(task)
@@ -220,6 +238,7 @@ class Runtime:
             try:
                 async with asyncio.timeout(sum(self.registry[a.name].timeout_seconds for a in (task.actions or (task.action,)))):
                     results = []
+                    payload = {}
                     for action in task.actions or (task.action,):
                         tool = self.registry[action.name]
                         if not tool.enabled:
@@ -227,17 +246,23 @@ class Runtime:
                         self.event(task, "tool_started", tool=tool.name)
                         async with asyncio.timeout(tool.timeout_seconds):
                             async for update in self.graphs[tool.name].astream(
-                                {"args": action.arguments.model_dump()}, stream_mode="updates"
+                                {"args": action.arguments}, stream_mode="updates"
                             ):
                                 if "execute" in update:
                                     self.event(task, "tool_completed", tool=tool.name)
                                 if "verify" in update:
-                                    version = update["verify"]["output"]
-                        results.append(f"Verified Python {version}")
+                                    reply = update["verify"]["verified_reply"]
+                                    results.append(reply)
+                                    if tool.name == VERSION_TOOL.name:
+                                        payload["observed_version"] = reply.removeprefix("Verified Python ")
+                                    else:
+                                        payload.pop("observed_version", None)
+                if len(results) != len(task.actions or (task.action,)):
+                    raise ValueError("verification_failed")
                 task.reply = "; ".join(results)
                 task.result_kind = "verified_tool"
                 task.status = TaskStatus.COMPLETED
-                self.event(task, "task_completed", tool=tool.name, observed_version=version)
+                self.event(task, "task_completed", tool=tool.name, **payload)
                 self.remember(task)
             except asyncio.CancelledError:
                 if task.status != TaskStatus.CANCELLED:

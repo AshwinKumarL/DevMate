@@ -19,9 +19,12 @@ from shared.contracts.api_models import (
 )
 from backend.runtime import Runtime
 from backend.runtime_v2 import RuntimeV2
+from backend.runtime_tools import OPERATING_SYSTEM_TOOL
+from backend.memory import MemoryStore
+from backend.memory_api import memory_router
 
 
-def create_app(token: str, runtime: Runtime | None = None):
+def create_app(token: str, runtime: Runtime | None = None, *, memory: MemoryStore | None = None):
     from backend.log_safety import install_ticket_redaction
     install_ticket_redaction()
     if len(token) < 32:
@@ -37,13 +40,15 @@ def create_app(token: str, runtime: Runtime | None = None):
             raise HTTPException(401, "unauthorized")
 
     from backend.llm import ConversationProvider
-    runtime = runtime or Runtime(conversation_provider=ConversationProvider())
+    memory = memory or MemoryStore()
+    runtime = runtime or Runtime(conversation_provider=ConversationProvider(memory=memory),
+                                 additional_tools=(OPERATING_SYSTEM_TOOL,))
     runtime_v2 = RuntimeV2(runtime)
     app = FastAPI(openapi_url=None)
     app.state.runtime = runtime
     app.state.runtime_v2 = runtime_v2
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
-    app.add_middleware(CORSMiddleware, allow_origins=["null"], allow_methods=["GET", "POST"],
+    app.add_middleware(CORSMiddleware, allow_origins=["null"], allow_methods=["GET", "POST", "PUT"],
                        allow_headers=["Content-Type", "Authorization"])
 
     @app.exception_handler(HTTPException)
@@ -70,6 +75,7 @@ def create_app(token: str, runtime: Runtime | None = None):
             return JSONResponse(status_code=422, content=error.model_dump(mode="json"))
         return JSONResponse(status_code=422, content={"detail": exc.errors()})
     guarded = [Depends(authenticate)]
+    app.include_router(memory_router(memory, guarded))
 
     @app.get("/api/health", dependencies=guarded)
     async def health() -> HealthResponse:
@@ -104,6 +110,8 @@ def create_app(token: str, runtime: Runtime | None = None):
         now = datetime.now(timezone.utc)
         runtime_v2.tickets = {key: expiry for key, expiry in runtime_v2.tickets.items()
                               if expiry > now}
+        if len(runtime_v2.tickets) >= 128:
+            raise HTTPException(429, "ws_ticket_limit")
         ticket = secrets.token_urlsafe(32)
         expires = now + timedelta(seconds=30)
         runtime_v2.tickets[ticket] = expires

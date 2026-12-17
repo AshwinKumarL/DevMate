@@ -73,3 +73,8 @@ previously built executables do not automatically include source changes.
 Provider failures are reported explicitly. Model replies are conversational text;
 only `result_kind=verified_tool` indicates independently verified tool execution.
 See [Ashwin's integration handoff](docs/ASHWIN-M03-M04-integration.md).
+
+## Local memory and cloud backup
+
+See the [BAL memory and cloud guide](docs/BAL-memory-and-cloud.md) for the local
+memory CLI and API, the Supabase migration, and the separate Next.js account portal.

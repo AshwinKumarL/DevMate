@@ -1,0 +1,11 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #111719; color: #ecf2ef; font: 16px/1.5 system-ui, sans-serif; }
+main { margin: 3rem auto; max-width: 42rem; padding: 0 1.25rem; }
+h1, h2 { line-height: 1.2; }
+form, section { display: grid; gap: .9rem; padding: 1rem; margin-block: 1rem; background: #1e2829; border-radius: .6rem; }
+label { display: grid; gap: .25rem; }
+input, button { font: inherit; padding: .45rem .7rem; }
+.actions { display: flex; flex-wrap: wrap; gap: .65rem; }
+.capitalize { text-transform: capitalize; }
+.check { display: flex; align-items: center; gap: .6rem; }
+button { width: fit-content; }

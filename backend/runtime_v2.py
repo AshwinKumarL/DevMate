@@ -220,8 +220,14 @@ class RuntimeV2:
                 self.transition(task, TaskStatus.FAILED, "task_failed", "Approval expired", code=task.error_code)
 
     def audit(self, task, event, **details):
-        record = self.emit(task, "audit_" + event, task.approval_summary or task.current_step,
-                           increment=True, action=task.approval_summary or "", **details)
+        actions = task.legacy_task.actions if task.legacy_task else ()
+        event_type = "audit_" + event
+        payload = {"tools": [action.name for action in actions], **details}
+        if task.status in {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}:
+            record = TaskEventV2(runtime_session_id=self.session_id, task_id=task.task_id,
+                                 revision=task.revision, event_type=event_type, payload=payload)
+        else:
+            record = self.emit(task, event_type, increment=True, **payload)
         self.audit_events.append(record)
         if len(self.audit_events) > 4096:
             del self.audit_events[:len(self.audit_events) - 4096]

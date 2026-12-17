@@ -25,6 +25,9 @@ async def launch(smoke: bool):
     env = {**os.environ, "DEVMATE_SESSION_TOKEN": token, "VITE_DEV_SERVER_URL": "http://127.0.0.1:8000/ui/"}
     env.pop("ELECTRON_RUN_AS_NODE", None)
     env.pop("DEVMATE_SMOKE", None)
+    for name in tuple(env):
+        if name.startswith("DEVMATE_LLM_"):
+            env.pop(name)
     with tempfile.TemporaryDirectory() as session_dir, socket.socket() as listener:
         receipt = Path(session_dir) / "rendered.txt"
         if smoke:
