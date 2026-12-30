@@ -4,6 +4,10 @@ uvicorn[standard]>=0.32.0
 pydantic>=2.9.0
 pytest>=8.3.0
 httpx>=0.27.0
+faster-whisper>=1.1,<2
+av>=11,<19
+kokoro-onnx>=0.7,<1
+python-dotenv>=1,<2
 
 # M05 Windows UI Automation & visual fallback
 pywinauto>=0.6.8
@@ -12,3 +16,7 @@ pillow>=10.4.0
 
 # M03 bounded agent workflow
 langgraph>=1,<2
+
+# M06 productivity adapters imported by the local runtime
+python-docx>=1,<2
+psutil>=6,<8

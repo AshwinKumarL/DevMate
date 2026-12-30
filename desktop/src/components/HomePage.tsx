@@ -14,6 +14,7 @@ interface HomePageProps {
   status: TaskStatus;
   activeTaskId: string | null;
   pendingApproval: boolean;
+  assistantUpdate: string | null;
   onOpenDashboard: () => void;
   onStartConversation: () => void;
   onOpenSettings: () => void;
@@ -25,6 +26,7 @@ export function HomePage({
   status,
   activeTaskId,
   pendingApproval,
+  assistantUpdate,
   onOpenDashboard,
   onStartConversation,
   onOpenSettings,
@@ -43,6 +45,7 @@ export function HomePage({
           and verified results.
         </p>
         <p className="home-welcome">Welcome back. Local runtime: {connectionText.toLowerCase()}.</p>
+        {assistantUpdate && <p className="home-welcome" role="status" aria-live="polite">DevMate: {assistantUpdate}</p>}
         <div className="home-actions">
           <TerminalButton onClick={onOpenDashboard}>
             <TerminalPrompt>&gt;</TerminalPrompt> Open Dashboard
@@ -72,8 +75,8 @@ export function HomePage({
             <Capability title="Broader app control" state="Planned" planned>
               More Windows applications and actions will be added after their safety adapters.
             </Capability>
-            <Capability title="Memory and voice" state="Planned" planned>
-              Persistent memory, pet personalization, and voice are not active in this build.
+            <Capability title="Voice interaction" state="Available">
+              The desktop listen bar sends recognized speech through the same local task flow as typed requests. Microphone and speech recognition support depend on the host environment.
             </Capability>
           </div>
         </TerminalPanel>

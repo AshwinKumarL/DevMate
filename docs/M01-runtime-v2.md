@@ -15,3 +15,13 @@ Events have a monotonically increasing per-task revision and include the session
 The deterministic planner and current Python-version adapter are the initial v2 capability. The registry validates the planned action and policy before execution. Verification consumes observation evidence rather than model-generated claims; only a successful verification may produce `completed`. Cancellation of an executing tool reports `cancelled` only after cooperative termination is established. Future non-cooperative and side-effecting adapters require an independently reviewed outcome contract.
 
 Session state, snapshots, request IDs and audit records are retained in memory. They do not survive restart. Desktop v2 integration and shared TypeScript fixtures are owned by Ashwin and are outside BAL backend completion.
+
+## Conversational result addition (BAL feature branch; Ashwin integration pending)
+
+Snapshots add optional `result_kind`: `conversation`, `verified_tool`, or null.
+Completion events include it under `payload.result_kind`. Missing/null is unclassified,
+never evidence of verification. For conversation, `completed` means model response
+delivery; only `verified_tool` means the registered adapter passed independent verification.
+The earlier completed-only verification requirement applies to tool workflows.
+The existing status enum, approval requests, IDs, revisions and v1 routes are unchanged.
+See ASHWIN-M03-M04-integration.md for precise UI/type changes and reconnect checks.

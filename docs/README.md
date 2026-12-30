@@ -17,3 +17,5 @@ This directory holds the permanent, committed project reference documents for **
 
 - [API_CONTRACT.md](./API_CONTRACT.md) — M01 local API contract draft for BAL/Ashwin coordination.
 - [COMPATIBILITY_MATRIX.md](./COMPATIBILITY_MATRIX.md) — M05 Windows UI Automation & application compatibility matrix.
+- [M05_C_VALIDATION_REPORT.md](./M05_C_VALIDATION_REPORT.md) — M05-C interactive Session 3 validation results & raw JSON evidence.
+- [M05_FINAL_IMPLEMENTATION_REPORT.md](./M05_FINAL_IMPLEMENTATION_REPORT.md) — M05-A through M05-E implementation, security, test, and M04 integration report.

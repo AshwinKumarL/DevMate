@@ -219,6 +219,8 @@ def test_v2_approval_is_revision_checked_action_bound_and_single_use():
         assert result.status_code == 200
         assert result.json()["status"] == "completed"
         assert client.post(path, json=decision).status_code == 409
+        terminal = client.get(f"/api/v2/agent/tasks/{accepted['task_id']}").json()
+        assert terminal["revision"] == result.json()["revision"]
         audit_types = {event.event_type for event in client.app.state.runtime_v2.audit_events}
         assert {"audit_invalid_token_attempt", "audit_stale_decision_attempt",
                 "audit_approved"}.issubset(audit_types)

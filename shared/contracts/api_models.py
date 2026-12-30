@@ -137,6 +137,7 @@ class TaskSnapshotV2(V2Model):
     reply: str | None = None
     error_code: str | None = None
     approval: ApprovalChallengeV2 | None = None
+    result_kind: Literal["conversation", "verified_tool"] | None = None
 
 
 class TaskEventV2(V2Model):

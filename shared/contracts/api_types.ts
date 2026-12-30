@@ -113,6 +113,8 @@ export interface ApprovalChallengeV2 extends V2ResponseEnvelope {
   expires_at: string;
 }
 
+export type TaskResultKindV2 = "conversation" | "verified_tool";
+
 export interface TaskSnapshotV2 extends V2ResponseEnvelope {
   runtime_session_id: string;
   request_id: string;
@@ -124,6 +126,7 @@ export interface TaskSnapshotV2 extends V2ResponseEnvelope {
   reply?: string | null;
   error_code?: string | null;
   approval?: ApprovalChallengeV2 | null;
+  result_kind?: TaskResultKindV2 | null;
 }
 
 export interface TaskEventV2 extends V2ResponseEnvelope {

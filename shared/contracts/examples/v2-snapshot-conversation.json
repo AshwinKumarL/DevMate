@@ -1,0 +1,14 @@
+{
+  "schema_version": "2.0",
+  "runtime_session_id": "session-example",
+  "request_id": "req-conversation",
+  "task_id": "task-conversation",
+  "conversation_id": "devmate",
+  "status": "completed",
+  "revision": 5,
+  "current_step": "Response ready",
+  "reply": "Recursion is when a function calls itself.",
+  "error_code": null,
+  "approval": null,
+  "result_kind": "conversation"
+}
