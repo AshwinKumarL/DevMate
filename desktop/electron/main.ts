@@ -120,11 +120,24 @@ function stopManagedBackend(): void {
 }
 
 function createMainWindow(): void {
+  const area = screen.getPrimaryDisplay().workArea;
+  const miniWidth = Math.min(area.width, Math.max(340, Math.min(760, Math.round(area.width * 0.46))));
+  const fullWidth = Math.max(1, area.width - 24);
+  const fullHeight = Math.max(1, area.height - 24);
+  normalBounds = {
+    x: area.x + Math.round((area.width - fullWidth) / 2),
+    y: area.y + Math.round((area.height - fullHeight) / 2),
+    width: fullWidth,
+    height: fullHeight,
+  };
   mainWindow = new BrowserWindow({
-    width: 1120,
-    height: 780,
-    minWidth: 640,
-    minHeight: 480,
+    frame: false,
+    x: area.x + Math.round((area.width - miniWidth) / 2),
+    y: area.y + 12,
+    width: miniWidth,
+    height: 288,
+    minWidth: Math.min(340, area.width),
+    minHeight: Math.min(92, area.height),
     title: "DevMate",
     show: false,
     backgroundColor: "#000000",
@@ -135,6 +148,7 @@ function createMainWindow(): void {
       sandbox: true,
     },
   });
+  mainWindow.setAlwaysOnTop(true, "floating");
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.webContents.on("will-navigate", (event, targetUrl) => {
@@ -161,35 +175,84 @@ function createMainWindow(): void {
 
 // Keep the renderer bridge narrow; never expose the bearer credential.
 ipcMain.handle("devmate:get-app-version", () => app.getVersion());
+ipcMain.handle("devmate:window-control", (_event, action: unknown) => {
+  if (!mainWindow) return false;
+  if (action === "minimize") mainWindow.minimize();
+  else if (action === "close") mainWindow.close();
+  else if (action === "maximize" && !mainWindow.isAlwaysOnTop()) {
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+  } else return false;
+  return true;
+});
 ipcMain.handle("devmate:set-mini-mode", (_event, enabled: unknown) => {
   if (!mainWindow || typeof enabled !== "boolean") return false;
   if (enabled) {
-    if (!mainWindow.isMaximized()) normalBounds = mainWindow.getBounds();
-    else mainWindow.unmaximize();
-    const area = screen.getPrimaryDisplay().workArea;
-    const width = 390;
-    const height = 480;
-    mainWindow.setMinimumSize(340, 120);
+    if (!mainWindow.isAlwaysOnTop()) {
+      if (!mainWindow.isMaximized()) normalBounds = mainWindow.getBounds();
+      else mainWindow.unmaximize();
+    }
+    const area = screen.getDisplayMatching(mainWindow.getBounds()).workArea;
+    const width = Math.min(area.width, Math.max(340, Math.min(760, Math.round(area.width * 0.46))));
+    const height = 288;
+    mainWindow.setMinimumSize(Math.min(340, area.width), 92);
     mainWindow.setBounds({
-      x: Math.max(area.x, area.x + area.width - width - 16),
-      y: Math.max(area.y, area.y + area.height - height - 16),
+      x: area.x + Math.round((area.width - width) / 2),
+      y: area.y + 12,
       width,
       height,
     });
     mainWindow.setAlwaysOnTop(true, "floating");
   } else {
     mainWindow.setAlwaysOnTop(false);
-    mainWindow.setMinimumSize(640, 480);
+    mainWindow.setMinimumSize(320, 240);
     if (normalBounds) mainWindow.setBounds(normalBounds);
     else mainWindow.setSize(1120, 780);
   }
   return enabled;
+});
+ipcMain.handle("devmate:set-mini-collapsed", (_event, collapsed: unknown) => {
+  if (!mainWindow || typeof collapsed !== "boolean" || !mainWindow.isAlwaysOnTop()) return false;
+  const area = screen.getDisplayMatching(mainWindow.getBounds()).workArea;
+  const width = Math.min(area.width, Math.max(340, Math.min(760, Math.round(area.width * 0.46))));
+  const height = collapsed ? 124 : 288;
+  mainWindow.setMinimumSize(Math.min(340, area.width), collapsed ? 124 : 250);
+  mainWindow.setBounds({
+    x: area.x + Math.round((area.width - width) / 2),
+    y: area.y + 12,
+    width,
+    height,
+  });
+  return true;
 });
 
 app.whenReady().then(async () => {
   const token = await ensureBackendRunningInPackagedMode();
   if (token) installPackagedApiCredential(token);
   createMainWindow();
+  screen.on("display-metrics-changed", () => {
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMaximized()) return;
+    const bounds = mainWindow.getBounds();
+    const area = screen.getDisplayMatching(bounds).workArea;
+    if (mainWindow.isAlwaysOnTop()) {
+      const width = Math.min(area.width, Math.max(340, Math.min(760, Math.round(area.width * 0.46))));
+      mainWindow.setMinimumSize(Math.min(340, area.width), 92);
+      mainWindow.setBounds({
+        x: area.x + Math.round((area.width - width) / 2),
+        y: area.y + 12,
+        width,
+        height: Math.min(bounds.height, area.height),
+      });
+    } else {
+      const width = Math.min(bounds.width, area.width);
+      const height = Math.min(bounds.height, area.height);
+      mainWindow.setBounds({
+        width, height,
+        x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - width)),
+        y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - height)),
+      });
+    }
+  });
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0 && !isQuitting) createMainWindow();
   });
@@ -198,7 +261,9 @@ app.whenReady().then(async () => {
 app.on("before-quit", () => {
   isQuitting = true;
   ipcMain.removeHandler("devmate:get-app-version");
+  ipcMain.removeHandler("devmate:window-control");
   ipcMain.removeHandler("devmate:set-mini-mode");
+  ipcMain.removeHandler("devmate:set-mini-collapsed");
   stopManagedBackend();
 });
 

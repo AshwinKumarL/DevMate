@@ -79,6 +79,23 @@ def test_invalid_protocol_makes_no_request(monkeypatch):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("bad_url", [
+    "http://api.groq.com/openai/v1/chat/completions",
+    "https://user:pass@api.groq.com/openai/v1/chat/completions",
+    "https://",
+])
+def test_unsafe_llm_endpoint_makes_no_request(monkeypatch, bad_url):
+    configure(monkeypatch)
+    monkeypatch.setenv("DEVMATE_LLM_URL", bad_url)
+    def handler(request):
+        pytest.fail("Unsafe endpoint must not transmit the credential")
+    async def scenario():
+        from backend.llm import ModelFailure
+        with pytest.raises(ModelFailure, match="llm_invalid_configuration"):
+            await ConversationProvider(transport=httpx.MockTransport(handler)).interpret("Hello", "chat", {})
+    asyncio.run(scenario())
+
+
 def test_operating_system_uses_its_own_verifier(monkeypatch):
     configure(monkeypatch)
 

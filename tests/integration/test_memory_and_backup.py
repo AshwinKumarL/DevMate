@@ -115,3 +115,182 @@ def test_cloud_api_filters_account_and_handles_backup_retries(tmp_path):
         assert target.restore(Backup.model_validate(saved.json()["backup"])) == 2
         assert target.context("Hello")["pet_style"]["name"] == "Finch"
         assert PET_ID in {record.id for record in target.records()}
+
+
+def test_memory_profile_fts_bounds_dedup_and_category_validation(tmp_path):
+    from pydantic import ValidationError
+    from shared.contracts.memory import Pet
+
+    store = MemoryStore(tmp_path / "m07.sqlite3")
+    pet_edit = MemoryEdit(expected_revision=0, record=MemoryValue(
+        category="pet", value=Pet(name="Pip", personality="Calm", tone="Concise"),
+        portable=True, use_in_context=True,
+    ))
+    first = store.edit(PET_ID, pet_edit)
+    assert first.provenance == "explicit_user"
+    assert first.revision == 1
+    # Idempotent edit does not bump revision.
+    assert store.edit(PET_ID, MemoryEdit(expected_revision=1, record=pet_edit.record)).revision == 1
+    assert store.context("anything")["pet_style"]["name"] == "Pip"
+
+    # Non-pet ID cannot hold a pet record and PET_ID cannot hold a non-pet record.
+    with pytest.raises(ValidationError):
+        MemoryValue(category="pet", value="not a pet object")
+    with pytest.raises(ValidationError):
+        MemoryValue(category="preference", value=Pet(name="Pip", personality="Calm", tone="Concise"))
+
+    # FTS query bounds: empty, punctuation-only, and oversized queries stay safe.
+    assert store.search("") == []
+    assert store.search("!!! ??? ---") == []
+    long_query = " ".join(f"word{i}" for i in range(60))
+    assert store.search(long_query) == []
+
+    # Delete unknown record raises unknown_memory.
+    with pytest.raises(MemoryConflict, match="unknown_memory"):
+        store.edit(str(uuid4()), MemoryEdit(expected_revision=0))
+
+    # Deleting pet removes pet_style from context and leaves a tombstone.
+    deleted = store.edit(PET_ID, MemoryEdit(expected_revision=1))
+    assert deleted.record is None and deleted.revision == 2
+    assert "pet_style" not in store.context("anything")
+
+
+def test_memory_restore_rejects_collision_with_local_only_record(tmp_path):
+    local = MemoryStore(tmp_path / "local.sqlite3")
+    remote = MemoryStore(tmp_path / "remote.sqlite3")
+    shared_id = str(uuid4())
+    local_only = local.edit(shared_id, edit("Local secret", portable=False))
+    remote.edit(shared_id, edit("Remote portable", portable=True))
+    with pytest.raises(MemoryConflict, match="restore_conflict"):
+        local.restore(remote.export())
+    assert local.records() == [local_only]
+
+
+def test_conversation_ram_context_does_not_persist_to_sqlite(monkeypatch, tmp_path):
+    import asyncio
+    from backend.llm import ConversationProvider
+    from backend.runtime import Runtime
+    from backend.runtime_v2 import RuntimeV2
+    from shared.contracts.api_models import TaskSubmitV2
+
+    monkeypatch.setenv("DEVMATE_LLM_API_KEY", "test-only")
+    monkeypatch.setenv("DEVMATE_LLM_MODEL", "test-model")
+    store = MemoryStore(tmp_path / "ram_sep.sqlite3")
+    store.edit(str(uuid4()), edit("Prefer concise Python"))
+    captured = []
+
+    def handler(request):
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, json={"status": "completed", "output": [
+            {"type": "message", "content": [{"type": "output_text",
+                "text": json.dumps({"reply": "Here is a short Python tip.", "actions": []})}]}]})
+
+    async def scenario():
+        model = ConversationProvider(transport=httpx.MockTransport(handler), memory=store)
+        rt = RuntimeV2(Runtime(conversation_provider=model))
+        task, _ = await rt.submit(TaskSubmitV2(request_id="mem-1", message="Give a Python tip", conversation_id="c1"))
+        await task.worker
+        assert task.status == "completed"
+        payload = json.loads(captured[0]["input"][-1]["content"])
+        assert payload["current_request"] == "Give a Python tip"
+        assert payload["optional_context"]["memories"] == [
+            {"category": "preference", "value": "Prefer concise Python"}
+        ]
+        # Chat message itself must never be saved into SQLite memory.
+        assert len(store.records()) == 1
+        assert store.search("tip") == []
+        assert store.search("short") == []
+
+    asyncio.run(scenario())
+
+
+def test_memory_api_get_search_delete_and_conflict(tmp_path):
+    token = "y" * 32
+    store = MemoryStore(tmp_path / "api.sqlite3")
+    headers = {"Authorization": f"Bearer {token}"}
+    record_id = str(uuid4())
+    with TestClient(local_app(token, memory=store), base_url="http://127.0.0.1") as client:
+        missing_del = client.put(f"/api/v2/memory/records/{uuid4()}",
+                                 json={"expected_revision": 0, "record": None}, headers=headers)
+        assert missing_del.status_code == 404
+        created = client.put(f"/api/v2/memory/records/{record_id}",
+                             json=edit("Use pytest fixtures").model_dump(mode="json"), headers=headers)
+        assert created.status_code == 200
+        assert len(client.get("/api/v2/memory/records?query=pytest", headers=headers).json()) == 1
+        deleted = client.put(f"/api/v2/memory/records/{record_id}",
+                             json={"expected_revision": 1, "record": None}, headers=headers)
+        assert deleted.status_code == 200 and deleted.json()["record"] is None
+        assert client.get("/api/v2/memory/records?query=pytest", headers=headers).json() == []
+
+
+def test_cloud_api_security_and_error_handling():
+    with pytest.raises(ValueError):
+        cloud_app("http://insecure.example", "sb_publishable_test")
+    with pytest.raises(ValueError):
+        cloud_app("https://supabase.example", "service_role_secret")
+
+    def upstream(request):
+        token = request.headers["Authorization"].split()[1]
+        if token == "anon":
+            return httpx.Response(200, json={"id": str(uuid4()), "is_anonymous": True})
+        if token == "down":
+            return httpx.Response(503)
+        return httpx.Response(401)
+
+    app = cloud_app("https://supabase.example", "sb_publishable_test", transport=httpx.MockTransport(upstream))
+    with TestClient(app) as client:
+        r_anon = client.get("/api/v1/backup", headers={"Authorization": "Bearer anon"})
+        assert r_anon.status_code == 403 and r_anon.json()["detail"] == "permanent_account_required"
+        assert r_anon.headers.get("cache-control") == "no-store"
+
+        r_bad = client.get("/api/v1/backup", headers={"Authorization": "Bearer bad"})
+        assert r_bad.status_code == 401 and r_bad.json()["detail"] == "invalid_session"
+
+        r_down = client.get("/api/v1/backup", headers={"Authorization": "Bearer down"})
+        assert r_down.status_code == 503 and r_down.json()["detail"] == "cloud_unavailable"
+
+
+def test_cloud_api_concurrent_patch_conflict_and_tombstone_profile(tmp_path):
+    owner = str(uuid4())
+    state = {"revision": 1, "backup": {"schema_version": "2.0", "records": []}}
+    local = MemoryStore(tmp_path / "src.sqlite3")
+    local.edit(str(uuid4()), edit("Portable item"))
+    incoming = local.export().model_dump(mode="json")
+
+    def upstream(request):
+        if request.url.path == "/auth/v1/user":
+            return httpx.Response(200, json={"id": owner, "is_anonymous": False})
+        if request.method == "PATCH":
+            # Simulate a concurrent writer advancing revision to 2 with different content.
+            state["revision"] = 2
+            state["backup"] = {"schema_version": "2.0", "records": []}
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json=[state])
+
+    app = cloud_app("https://supabase.example", "sb_publishable_test", transport=httpx.MockTransport(upstream))
+    with TestClient(app) as client:
+        headers = {"Authorization": "Bearer valid"}
+        res = client.put("/api/v1/backup", headers=headers, json={"expected_revision": 1, "backup": incoming})
+        assert res.status_code == 409 and res.json()["detail"] == "stale_backup_revision"
+
+
+def test_cloud_api_rejects_non_portable_and_duplicate_backup_records(tmp_path):
+    owner = str(uuid4())
+
+    def upstream(request):
+        if request.url.path == "/auth/v1/user":
+            return httpx.Response(200, json={"id": owner, "is_anonymous": False})
+        return httpx.Response(200, json=[])
+
+    local = MemoryStore(tmp_path / "local.sqlite3")
+    local_rec = local.edit(str(uuid4()), edit("Local only", portable=False)).model_dump(mode="json")
+    port_rec = local.edit(str(uuid4()), edit("Portable", portable=True)).model_dump(mode="json")
+    app = cloud_app("https://supabase.example", "sb_publishable_test", transport=httpx.MockTransport(upstream))
+    with TestClient(app) as client:
+        headers = {"Authorization": "Bearer valid"}
+        r_local = client.put("/api/v1/backup", headers=headers,
+                             json={"expected_revision": 0, "backup": {"schema_version": "2.0", "records": [local_rec]}})
+        assert r_local.status_code == 422
+        r_dup = client.put("/api/v1/backup", headers=headers,
+                           json={"expected_revision": 0, "backup": {"schema_version": "2.0", "records": [port_rec, port_rec]}})
+        assert r_dup.status_code == 422

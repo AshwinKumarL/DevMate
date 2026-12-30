@@ -97,7 +97,10 @@ class MemoryStore:
                 WHERE memory_search MATCH ? ORDER BY rank, records.id LIMIT ?
             """, (term, MAX_RECORDS)).fetchall()
         records = [MemoryRecord.model_validate_json(row[0]) for row in rows]
-        return [record for record in records if not for_context or record.record.use_in_context][:limit]
+        return [
+            record for record in records
+            if record.record is not None and (not for_context or record.record.use_in_context)
+        ][:limit]
 
     def context(self, message: str) -> dict:
         if not self.path.exists():

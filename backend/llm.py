@@ -50,15 +50,52 @@ class ConversationProvider:
         self.context = OrderedDict()
 
     async def interpret(self, message, conversation_id, registry):
+        if self.memory:
+            from backend.provider_settings import PROVIDERS, ProviderSettings
+
+            configured = await asyncio.to_thread(ProviderSettings(self.memory).list, secrets=True)
+            if configured:
+                last_error = ModelFailure("llm_request_failed")
+                for entry in configured:
+                    endpoint, protocol = PROVIDERS[entry["provider"]]
+                    try:
+                        return await self._interpret(message, conversation_id, registry, {
+                            "key": entry["key"], "model": entry["model"],
+                            "endpoint": endpoint, "protocol": protocol,
+                        })
+                    except ModelFailure as exc:
+                        last_error = exc
+                        if str(exc) not in {
+                            "llm_authentication_failed", "llm_access_denied", "llm_rate_limited",
+                            "llm_quota_exhausted", "llm_timeout", "llm_connection_failed",
+                            "llm_request_failed", "llm_model_or_endpoint_not_found",
+                            "llm_invalid_response", "llm_incomplete_response",
+                        }:
+                            raise
+                raise last_error
+        return await self._interpret(message, conversation_id, registry)
+
+    async def _interpret(self, message, conversation_id, registry, config=None):
         key = os.environ.get("DEVMATE_LLM_API_KEY", "")
         model = os.environ.get("DEVMATE_LLM_MODEL", "")
-        if not key or not model:
+        local = os.environ.get("DEVMATE_LOCAL_OLLAMA") == "1"
+        if local:
+            model = os.environ.get("DEVMATE_OLLAMA_MODEL", "qwen3:8b")
+        if not config and not local and (not key or not model):
             raise ModelFailure("llm_not_configured")
-        endpoint = os.environ.get("DEVMATE_LLM_URL", "https://api.openai.com/v1/responses")
-        protocol = os.environ.get("DEVMATE_LLM_PROTOCOL", "responses")
-        if protocol not in {"responses", "chat_completions"}:
+        endpoint = "http://127.0.0.1:11434/api/chat" if local else os.environ.get("DEVMATE_LLM_URL", "https://api.openai.com/v1/responses")
+        protocol = "ollama" if local else os.environ.get("DEVMATE_LLM_PROTOCOL", "responses")
+        if config:
+            key, model = config["key"], config["model"]
+            endpoint, protocol = config["endpoint"], config["protocol"]
+            local = False
+        if protocol not in {"responses", "chat_completions", "ollama"} or (protocol == "ollama" and not local):
             raise ModelFailure("llm_invalid_configuration")
-        if not endpoint.startswith("https://"):
+        try:
+            parsed_url = httpx.URL(endpoint)
+        except httpx.InvalidURL as exc:
+            raise ModelFailure("llm_invalid_configuration") from exc
+        if (not local and parsed_url.scheme != "https") or not parsed_url.host or parsed_url.userinfo:
             raise ModelFailure("llm_invalid_configuration")
         tools = [{"name": t.name, "arguments": t.input_schema.model_json_schema(),
                   "risk": t.risk} for t in registry.values() if t.enabled]
@@ -92,6 +129,10 @@ class ConversationProvider:
         if self.memory:
             try:
                 context = await asyncio.to_thread(self.memory.context, message)
+                from backend.chat_archive import ChatArchive
+                previous = await asyncio.to_thread(ChatArchive(self.memory).relevant, message, conversation_id)
+                if previous:
+                    context["previous_conversation"] = previous
             except (MemoryConflict, OSError, sqlite3.Error, ValueError):
                 context = {}
             if context:
@@ -102,7 +143,11 @@ class ConversationProvider:
                 messages[-1] = {"role": "user", "content": json.dumps({
                     "current_request": message, "optional_context": context,
                 }, ensure_ascii=False)}
-        if protocol == "chat_completions":
+        if protocol == "ollama":
+            request_body = {"model": model, "stream": False, "think": False,
+                "messages": [{"role": "system", "content": instructions}] + messages,
+                "format": schema, "options": {"num_predict": 512, "num_ctx": 8192}}
+        elif protocol == "chat_completions":
             request_body = {"model": model,
                 "messages": [{"role": "system", "content": instructions}] + messages,
                 "max_completion_tokens": 1600,
@@ -114,11 +159,11 @@ class ConversationProvider:
                 "text": {"format": {"type": "json_schema", "name": "devmate_turn",
                                      "schema": schema, "strict": True}}}
         try:
-            async with asyncio.timeout(30):
-                async with httpx.AsyncClient(transport=self.transport, timeout=25,
+            async with asyncio.timeout(30 if local else 20):
+                async with httpx.AsyncClient(transport=self.transport, timeout=25 if local else 18,
                                              follow_redirects=False) as client:
                     async with client.stream("POST", endpoint,
-                            headers={"Authorization": "Bearer " + key},
+                            headers={} if local else {"Authorization": "Bearer " + key},
                             json=request_body) as response:
                         raw = bytearray()
                         async for chunk in response.aiter_bytes():
@@ -140,6 +185,10 @@ class ConversationProvider:
                                     pass
                             raise ModelFailure(code)
             body = json.loads(raw)
+            if protocol == "ollama":
+                if not isinstance(body, dict) or not body.get("done"):
+                    raise ModelFailure("llm_incomplete_response")
+                return Turn.model_validate_json(body.get("message", {}).get("content"))
             if protocol == "chat_completions":
                 if not isinstance(body, dict) or not isinstance(body.get("choices"), list) or len(body["choices"]) != 1:
                     raise ModelFailure("llm_invalid_response")

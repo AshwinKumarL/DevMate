@@ -102,7 +102,10 @@ def create_app(endpoint=None, public_key=None, *, transport=None):
             return current
         if current.revision != revision:
             raise HTTPException(409, "stale_backup_revision")
-        data = {"revision": revision + 1, "backup": desired.model_dump(mode="json")}
+        serialized = desired.model_dump(mode="json")
+        if len(desired.model_dump_json().encode("utf-8")) > 2_000_000:
+            raise HTTPException(413, "backup_too_large")
+        data = {"revision": revision + 1, "backup": serialized}
         if revision == 0:
             response = await request(token, "POST", TABLE, json={**data, "owner": owner})
         else:

@@ -168,7 +168,7 @@ class RuntimeV2:
                 if legacy.status == TaskStatus.AWAITING_APPROVAL:
                     task.approval_id = legacy.approval_id
                     task.approval_summary = legacy.approval_summary or "Review requested action"
-                    task.reply = legacy.task_id
+                    task.reply = None
                     task.expires_at = datetime.now(timezone.utc) + timedelta(seconds=120)
                     self.transition(task, TaskStatus.AWAITING_APPROVAL, "approval_required",
                                     task.approval_summary, approval_id=task.approval_id,
@@ -179,6 +179,8 @@ class RuntimeV2:
                     task.result_kind = task.legacy_task.result_kind if task.legacy_task else None
                     self.transition(task, TaskStatus.COMPLETED, "task_completed", legacy.reply or "Completed",
                                     result_kind=task.result_kind)
+                elif legacy.status == TaskStatus.CANCELLED:
+                    self.transition(task, TaskStatus.CANCELLED, "task_cancelled", "Cancelled")
                 else:
                     task.error_code = legacy.reply or "task_failed"
                     self.transition(task, TaskStatus.FAILED, "task_failed", task.error_code,
@@ -348,6 +350,13 @@ class RuntimeV2:
                 raise HTTPException(409, "approval_action_unavailable")
             try:
                 await self._decide_legacy_with_progress(task, legacy_task)
+            except HTTPException as exc:
+                async with task.lock:
+                    if task.status not in {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}:
+                        task.error_code = str(exc.detail)
+                        self.transition(task, TaskStatus.FAILED, "task_failed", task.error_code,
+                                        code=task.error_code)
+                raise
             except Exception:
                 log.exception("v2 approval execution failed", extra={"task_id": task.task_id})
                 async with task.lock:
@@ -358,12 +367,17 @@ class RuntimeV2:
                                     code=task.error_code)
                 raise HTTPException(502, "approval_execution_failed")
             async with task.lock:
-                task.reply = legacy_task.reply
+                if task.status in {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}:
+                    return task
                 if legacy_task.status == TaskStatus.COMPLETED:
+                    task.reply = legacy_task.reply
                     task.result_kind = legacy_task.result_kind
                     self.transition(task, TaskStatus.COMPLETED, "task_completed", legacy_task.reply or "Completed",
                                     result_kind=task.result_kind)
                 elif legacy_task.status == TaskStatus.FAILED:
+                    task.reply = legacy_task.reply
                     task.error_code = legacy_task.reply
                     self.transition(task, TaskStatus.FAILED, "task_failed", legacy_task.reply, code=task.error_code)
+                elif legacy_task.status == TaskStatus.CANCELLED:
+                    self.transition(task, TaskStatus.CANCELLED, "task_cancelled", "Cancelled")
         return task

@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 
-export type TerminalPage = "home" | "dashboard";
+export type TerminalPage = "home" | "dashboard" | "voice";
 export type ConnectionTone = "online" | "offline" | "unknown" | "attention";
 
 interface TerminalWindowProps {
@@ -9,6 +9,7 @@ interface TerminalWindowProps {
   connectionTone: ConnectionTone;
   connectionLabel: string;
   onNavigate: (page: TerminalPage) => void;
+  sidebar?: ReactNode;
 }
 
 export function TerminalWindow({
@@ -17,9 +18,23 @@ export function TerminalWindow({
   connectionTone,
   connectionLabel,
   onNavigate,
+  sidebar,
 }: TerminalWindowProps) {
   return (
     <div className="terminal-frame">
+      <aside className="workspace-sidebar">
+        <div className="workspace-sidebar-brand">DEVMATE</div>
+        <nav className="workspace-navigation" aria-label="Main navigation">
+          {(["home", "dashboard", "voice"] as const).map((page) => (
+            <button key={page} type="button" aria-current={currentPage === page ? "page" : undefined}
+              onClick={() => onNavigate(page)}>
+              {page === "dashboard" ? "DASHBOARD" : page === "home" ? "HOME" : "Voice"}
+            </button>
+          ))}
+        </nav>
+        {sidebar}
+      </aside>
+      <div className="workspace-main">
       <header className="terminal-titlebar">
         <div className="terminal-window-controls" aria-hidden="true">
           <span className="window-light window-light--close" />
@@ -28,27 +43,13 @@ export function TerminalWindow({
         </div>
         <div className="terminal-window-path">devmate@local: ~/workspace</div>
         <div className="terminal-brand">DEVMATE<span className="terminal-cursor" aria-hidden="true">▋</span></div>
-        <nav className="terminal-nav" aria-label="Main navigation">
-          <button
-            className={`terminal-nav-button ${currentPage === "home" ? "is-active" : ""}`}
-            type="button"
-            aria-current={currentPage === "home" ? "page" : undefined}
-            onClick={() => onNavigate("home")}
-          >
-            HOME
-          </button>
-          <button
-            className={`terminal-nav-button ${currentPage === "dashboard" ? "is-active" : ""}`}
-            type="button"
-            aria-current={currentPage === "dashboard" ? "page" : undefined}
-            onClick={() => onNavigate("dashboard")}
-          >
-            DASHBOARD
-          </button>
-        </nav>
+        <div className="workspace-page-title">
+          {currentPage === "dashboard" ? "Conversation" : currentPage === "voice" ? "Voice conversation" : "Home"}
+        </div>
         <TerminalStatus tone={connectionTone} label={connectionLabel} />
       </header>
       <div className="terminal-content">{children}</div>
+      </div>
     </div>
   );
 }

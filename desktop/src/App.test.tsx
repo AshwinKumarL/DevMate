@@ -59,7 +59,7 @@ describe("App", () => {
     await waitFor(() => {
       expect(screen.getByText("[Mock Agent] Completed request: 'Check Antigravity'", { selector: ".chat-entry-content" })).toBeInTheDocument();
     });
-    expect(screen.getByText("COMPLETED · VERIFIED")).toBeInTheDocument();
+    expect(screen.getByText("COMPLETED")).toBeInTheDocument();
   });
 
   it("displays approval prompt and handles Approve / Deny", async () => {
@@ -99,7 +99,7 @@ describe("App", () => {
         task_id: "task-2",
         approved: true,
       });
-      expect(screen.getByText("COMPLETED · VERIFIED")).toBeInTheDocument();
+      expect(screen.getByText("COMPLETED")).toBeInTheDocument();
     });
   });
 
@@ -158,6 +158,35 @@ describe("App", () => {
     expect(screen.getByText("mock-session")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "DASHBOARD" }));
     expect(screen.getByRole("heading", { name: "LOCAL ASSISTANT SESSION" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["conversation", "RESPONSE READY"],
+    ["verified_tool", "COMPLETED · VERIFIED"],
+    [undefined, "COMPLETED"],
+  ] as const)("labels a recovered v2 result of kind %s", async (result_kind, label) => {
+    const base = {
+      schema_version: "2.0" as const, runtime_session_id: "session-v2",
+      request_id: "req-test-1", task_id: "task-result", conversation_id: "default",
+    };
+    mockedClient.health.mockResolvedValue({
+      status: "ok", service: "devmate-local-agent", version: "0.1.0", runtime_session_id: "session-v2",
+    });
+    mockedClient.submitTask.mockResolvedValue({ ...base, status: "planning", revision: 0 });
+    mockedClient.subscribeV2Events.mockImplementation((_session, callbacks) => ({
+      recover: async () => {
+        const snapshot = { ...base, status: "completed" as const, revision: 1, reply: "Result text", result_kind };
+        callbacks.onSnapshot(snapshot);
+        return snapshot;
+      },
+      close: vi.fn(),
+    }));
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "DASHBOARD" }));
+    const input = screen.getByPlaceholderText("Type a request for DevMate...");
+    fireEvent.change(input, { target: { value: "Hello DevMate" } });
+    fireEvent.submit(input.closest("form")!);
+    expect(await screen.findByText(label)).toBeInTheDocument();
   });
 
   it("submits a v2 task and cancels it through the desktop API lifecycle", async () => {
@@ -268,10 +297,13 @@ describe("App", () => {
   });
 
   it("handles voice unavailability cleanly and routes voice transcripts via submitTask", async () => {
+    mockedClient.health.mockResolvedValue({
+      status: "ok", service: "devmate-local-agent", version: "0.1.0", runtime_session_id: "session-v2",
+    });
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "DASHBOARD" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+    fireEvent.click(screen.getByRole("button", { name: "Listen" }));
     expect(screen.getByText("Voice recognition is unavailable in this runtime.")).toBeInTheDocument();
 
     let recInstance: any;
@@ -286,12 +318,10 @@ describe("App", () => {
         recInstance = this;
       });
       stop = vi.fn();
+      abort = vi.fn();
     }
     (window as any).SpeechRecognition = FakeSpeechRecognition;
 
-    mockedClient.health.mockResolvedValue({
-      status: "ok", service: "devmate-local-agent", version: "0.1.0", runtime_session_id: "session-v2",
-    });
     mockedClient.submitTask.mockResolvedValue({
       schema_version: "2.0", runtime_session_id: "session-v2", request_id: "req-test-1",
       task_id: "task-voice-1", conversation_id: "chat-1", status: "planning", revision: 0,
@@ -305,8 +335,24 @@ describe("App", () => {
       close: vi.fn(),
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
-    recInstance.onresult({ results: [[{ transcript: "Check Python version" }]] });
+    fireEvent.click(screen.getByRole("button", { name: "Listen" }));
+    const cancelled = recInstance;
+    fireEvent.click(screen.getByRole("button", { name: "Cancel voice capture" }));
+    expect(cancelled.abort).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Listen" }));
+    cancelled.onerror({ error: "aborted" });
+    cancelled.onresult({ results: [{ 0: { transcript: "old command" }, isFinal: true }] });
+    cancelled.onend();
+    expect(mockedClient.submitTask).not.toHaveBeenCalled();
+    recInstance.onerror({ error: "not-allowed" });
+    recInstance.onend();
+    expect(await screen.findByText(/Microphone permission was denied/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry voice input" }));
+    expect(recInstance.interimResults).toBe(true);
+    recInstance.onresult({ results: [{ 0: { transcript: "Check Python" }, isFinal: false }] });
+    await waitFor(() => expect(screen.getByText("Check Python")).toBeInTheDocument());
+    recInstance.onresult({ results: [{ 0: { transcript: "Check Python version" }, isFinal: true }] });
+    recInstance.onend();
 
     await waitFor(() => expect(mockedClient.submitTask).toHaveBeenCalledWith({
       request_id: "req-test-1",
@@ -322,16 +368,40 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "DASHBOARD" }));
     fireEvent.click(screen.getByRole("button", { name: "Mini mode" }));
 
-    expect(screen.getByLabelText("DevMate mini-chat")).toBeInTheDocument();
-    expect(screen.getByPlaceholderText("Ask DevMate...")).toBeInTheDocument();
+    expect(screen.getByLabelText("DevMate voice assistant")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Listen or type a request…")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
-    expect(screen.queryByPlaceholderText("Ask DevMate...")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse conversation" }));
+    expect(screen.queryByPlaceholderText("Listen or type a request…")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
-    expect(screen.getByPlaceholderText("Ask DevMate...")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Expand conversation" }));
+    expect(screen.getByPlaceholderText("Listen or type a request…")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Full UI" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open full DevMate interface" }));
     expect(screen.getByPlaceholderText("Type a request for DevMate...")).toBeInTheDocument();
+  });
+
+  it("opens the floating listen bar by default in the Electron desktop", async () => {
+    const setMiniMode = vi.fn().mockResolvedValue(true);
+    const setMiniCollapsed = vi.fn().mockResolvedValue(true);
+    (window as any).devmateBridge = { setMiniMode, setMiniCollapsed };
+    render(<App />);
+
+    expect(screen.getByLabelText("DevMate voice assistant")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Listen" })).toBeInTheDocument();
+    await waitFor(() => expect(setMiniMode).toHaveBeenCalledWith(true));
+    delete (window as any).devmateBridge;
+  });
+
+  it("executes an in-app settings navigation request and shows the result", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "DASHBOARD" }));
+    const input = screen.getByPlaceholderText("Type a request for DevMate...");
+    fireEvent.change(input, { target: { value: "open settings" } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(await screen.findByRole("dialog", { name: "Pet Identity Settings" })).toBeInTheDocument();
+    expect(screen.getByText("Settings are open.", { selector: ".chat-entry-content" })).toBeInTheDocument();
+    expect(mockedClient.submitTask).not.toHaveBeenCalled();
   });
 });
