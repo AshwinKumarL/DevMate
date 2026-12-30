@@ -1,6 +1,7 @@
 """Groq-compatible protocol tests use a mock transport, never free-tier quota."""
 import asyncio
 import json
+import platform
 
 import httpx
 import pytest
@@ -8,6 +9,7 @@ import pytest
 from backend.llm import ConversationProvider
 from backend.runtime import Runtime
 from backend.runtime_v2 import RuntimeV2
+from backend.runtime_tools import OPERATING_SYSTEM_TOOL
 from shared.contracts.api_models import TaskSubmitV2
 
 
@@ -74,4 +76,45 @@ def test_invalid_protocol_makes_no_request(monkeypatch):
         from backend.llm import ModelFailure
         with pytest.raises(ModelFailure, match="llm_invalid_configuration"):
             await ConversationProvider(transport=httpx.MockTransport(handler)).interpret("Hello", "chat", {})
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("bad_url", [
+    "http://api.groq.com/openai/v1/chat/completions",
+    "https://user:pass@api.groq.com/openai/v1/chat/completions",
+    "https://",
+])
+def test_unsafe_llm_endpoint_makes_no_request(monkeypatch, bad_url):
+    configure(monkeypatch)
+    monkeypatch.setenv("DEVMATE_LLM_URL", bad_url)
+    def handler(request):
+        pytest.fail("Unsafe endpoint must not transmit the credential")
+    async def scenario():
+        from backend.llm import ModelFailure
+        with pytest.raises(ModelFailure, match="llm_invalid_configuration"):
+            await ConversationProvider(transport=httpx.MockTransport(handler)).interpret("Hello", "chat", {})
+    asyncio.run(scenario())
+
+
+def test_operating_system_uses_its_own_verifier(monkeypatch):
+    configure(monkeypatch)
+
+    def handler(request):
+        schema = json.loads(request.content)["response_format"]["json_schema"]["schema"]
+        assert any(value.get("properties", {}).get("name", {}).get("enum") == ["runtime.operating_system"]
+                   for value in schema["$defs"].values())
+        content = {"reply": "Untrusted provider text", "actions": [
+            {"name": "runtime.operating_system", "arguments": {}, "ask_first": False},
+        ]}
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
+            "role": "assistant", "content": json.dumps(content)}}]})
+
+    async def scenario():
+        model = ConversationProvider(transport=httpx.MockTransport(handler))
+        runtime = RuntimeV2(Runtime(conversation_provider=model, additional_tools=(OPERATING_SYSTEM_TOOL,)))
+        task, _ = await runtime.submit(TaskSubmitV2(request_id="os", message="What's my operating system?"))
+        await task.worker
+        assert task.result_kind == "verified_tool"
+        assert task.reply == f"Verified operating system: {platform.system()}"
+
     asyncio.run(scenario())

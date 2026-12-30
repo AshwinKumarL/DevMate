@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 async def launch(smoke: bool):
     load_dotenv(ROOT / ".env", override=False, encoding="utf-8-sig")
+    os.environ.setdefault("DEVMATE_LOCAL_OLLAMA", "1")
     electron = ROOT / "desktop/node_modules/electron/dist/electron.exe"
     if not all(p.is_file() for p in (electron, ROOT / "desktop/dist/index.html", ROOT / "desktop/dist-electron/main.js")):
         raise SystemExit("Install desktop dependencies and run npm run build first.")
@@ -25,6 +26,9 @@ async def launch(smoke: bool):
     env = {**os.environ, "DEVMATE_SESSION_TOKEN": token, "VITE_DEV_SERVER_URL": "http://127.0.0.1:8000/ui/"}
     env.pop("ELECTRON_RUN_AS_NODE", None)
     env.pop("DEVMATE_SMOKE", None)
+    for name in tuple(env):
+        if name.startswith("DEVMATE_LLM_"):
+            env.pop(name)
     with tempfile.TemporaryDirectory() as session_dir, socket.socket() as listener:
         receipt = Path(session_dir) / "rendered.txt"
         if smoke:

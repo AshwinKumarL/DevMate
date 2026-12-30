@@ -43,7 +43,7 @@ export function ChatHistory({ threads, activeId, privateChat, canSwitch, storage
   ));
 
   return (
-    <details className="companion-history">
+    <details className="companion-history" open>
       <summary>{privateChat ? "Chat history · Private chat active" : "Chat history"}</summary>
       <div className="companion-history-controls">
         <button type="button" disabled={!canSwitch} onClick={() => onNew(false)}>Start new chat</button>

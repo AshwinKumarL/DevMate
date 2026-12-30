@@ -147,12 +147,16 @@ def test_disabled_tool_and_changed_approval_are_rejected(monkeypatch):
         assert (await submit(disabled)).status == "failed"
         runtime = RuntimeV2(Runtime(conversation_provider=model))
         task = await submit(runtime)
+        assert runtime.snapshot(task).reply is None
         task.legacy_task.actions = ()
         from fastapi import HTTPException
-        with pytest.raises(HTTPException):
+        with pytest.raises(HTTPException) as exc_info:
             await runtime.decide(task.task_id, task.approval_id,
                 ApprovalDecisionV2(revision=task.revision, approved=True))
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.detail == "approval_action_changed"
         assert task.status == "failed"
+        assert task.error_code == "approval_action_changed"
     asyncio.run(scenario())
 
 

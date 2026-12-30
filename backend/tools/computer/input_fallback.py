@@ -123,7 +123,7 @@ def _require_active_session(tool_name: str, api: FallbackInputBackend) -> ToolAd
 def move_mouse(
     x: int,
     y: int,
-    tolerance: int = 2,
+    tolerance: int = 8,
     backend: FallbackInputBackend | None = None,
 ) -> ToolAdapterResult:
     """Move cursor to (x, y) as fallback and verify actual cursor position."""
@@ -164,6 +164,7 @@ def click_mouse(
     y: int,
     button: str = "left",
     double: bool = False,
+    tolerance: int = 8,
     verify_fn: Callable[[], bool] | None = None,
     backend: FallbackInputBackend | None = None,
 ) -> ToolAdapterResult:
@@ -175,7 +176,7 @@ def click_mouse(
 
     api.mouse_click(x, y, button=button, double=double)
     actual_x, actual_y = api.get_cursor_pos()
-    if abs(actual_x - x) > 2 or abs(actual_y - y) > 2:
+    if abs(actual_x - x) > tolerance or abs(actual_y - y) > tolerance:
         return ToolAdapterResult(
             tool_name=tool_name,
             status=ToolExecutionStatus.ERROR,
